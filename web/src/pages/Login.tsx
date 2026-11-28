@@ -1,8 +1,11 @@
 import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Alert, Box, Button, Card, Center, Field, Heading, Input, Stack, Text } from "@chakra-ui/react"
-import { api, ApiError } from "@/lib/api"
+import { api, ApiError, type Me } from "@/lib/api"
 import { BrandSymbol } from "@/components/Brand"
+
+const cookieDropped =
+  "Signed in, but the browser did not keep the session cookie. Open the dashboard over https, or unset LABWARDEN_COOKIE_SECURE."
 
 export function LoginPage() {
   const qc = useQueryClient()
@@ -16,6 +19,14 @@ export function LoginPage() {
     setError("")
     try {
       await api.post("/auth/login", { password })
+      // A 200 sets the session cookie, but the browser may refuse to keep it
+      // (a Secure cookie over plain http): ask again before leaving the page,
+      // or the dashboard would just show this page again with no reason.
+      const me = await api.get<Me>("/auth/me")
+      if (!me.authenticated) {
+        setError(cookieDropped)
+        return
+      }
       await qc.invalidateQueries()
     } catch (err) {
       setError(err instanceof ApiError && err.status === 401 ? "Incorrect password" : (err as Error).message)
