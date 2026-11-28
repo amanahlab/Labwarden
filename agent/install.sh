@@ -5,6 +5,11 @@
 #   echo "<sha256 from Settings>  lw-install.sh" | sha256sum -c
 #   sudo LABWARDEN_URL=https://labwarden.lan:8443 LABWARDEN_TOKEN=vxe_... sh lw-install.sh
 #
+# Update or change settings: run it again. The settings in /etc/labwarden/agent.env
+# are kept; a variable given on this run (even empty) replaces the stored one.
+# An enrolled host needs no token, and the URL comes from agent.env:
+#   sudo sh lw-install.sh
+#
 # Optional: LABWARDEN_CA_FILE (PEM CA to trust for the dashboard; copied to
 #           /etc/labwarden/ca.pem), LABWARDEN_DOCKER_URL (tcp://host:port of a
 #           read-only Docker socket proxy),
@@ -13,6 +18,8 @@
 #           LABWARDEN_CRON (cron expression used when systemd is absent),
 #           LABWARDEN_INTERVAL (seconds; must match the schedule, default 21600),
 #           LABWARDEN_RUN_NOW=0 to skip the first scan.
+#           Kept from agent.env if added there by hand: LABWARDEN_EXCLUDES,
+#           LABWARDEN_DOCKER_LABEL, LABWARDEN_KIND, LABWARDEN_DOCKER_SOCK.
 # Uninstall: sudo sh lw-install.sh --uninstall
 set -eu
 
@@ -54,7 +61,8 @@ plain_http_remote() {
 validate() {
 	matches "$LABWARDEN_URL" 'https?://[]A-Za-z0-9.:[_-]+(/[A-Za-z0-9._~/-]*)?' ||
 		die "LABWARDEN_URL must be an http(s) URL such as http://labwarden.lan:8080"
-	matches "$LABWARDEN_TOKEN" '[A-Za-z0-9_-]{16,255}' || die "LABWARDEN_TOKEN does not look like an enrollment token"
+	[ -z "${LABWARDEN_TOKEN:-}" ] || matches "$LABWARDEN_TOKEN" '[A-Za-z0-9_-]{16,255}' ||
+		die "LABWARDEN_TOKEN does not look like an enrollment token"
 	[ -z "${LABWARDEN_HOST:-}" ] || matches "$LABWARDEN_HOST" '[A-Za-z0-9][A-Za-z0-9._-]{0,127}' ||
 		die "LABWARDEN_HOST may only contain letters, digits, '.', '_' and '-'"
 	matches "${LABWARDEN_GROUP:-default}" '.{1,64}' || die "LABWARDEN_GROUP must be 1-64 characters without control characters"
@@ -69,6 +77,72 @@ validate() {
 		die "LABWARDEN_DOCKER_URL must look like tcp://socket-proxy:2375"
 	[ -z "${LABWARDEN_CA_FILE:-}" ] || { ! has_ctrl "$LABWARDEN_CA_FILE" && [ -r "$LABWARDEN_CA_FILE" ]; } ||
 		die "LABWARDEN_CA_FILE must be a readable PEM file"
+	[ -z "${LABWARDEN_KIND:-}" ] || matches "$LABWARDEN_KIND" 'vm|docker' || die "LABWARDEN_KIND must be vm or docker"
+	for _v in LABWARDEN_EXCLUDES LABWARDEN_DOCKER_LABEL LABWARDEN_DOCKER_SOCK; do
+		eval "_x=\${$_v:-}"
+		! has_ctrl "$_x" || die "$_v must not contain control characters"
+	done
+}
+
+# Every setting install.sh writes to agent.env. LABWARDEN_SCHEDULE and
+# LABWARDEN_CRON are only read by install.sh (the agent ignores them).
+SETTINGS="LABWARDEN_URL LABWARDEN_TOKEN LABWARDEN_HOST LABWARDEN_GROUP LABWARDEN_SCAN_PATHS LABWARDEN_SCAN_DOCKER
+LABWARDEN_INTERVAL LABWARDEN_CA_FILE LABWARDEN_DOCKER_URL LABWARDEN_SCHEDULE LABWARDEN_CRON
+LABWARDEN_EXCLUDES LABWARDEN_DOCKER_LABEL LABWARDEN_KIND LABWARDEN_DOCKER_SOCK"
+
+# trusted <file>: the agent's rule for a file it sources: owned by root, not
+# group- or world-writable.
+trusted() {
+	_perm=$(ls -ln "$1" | awk '{print $1}') _owner=$(ls -ln "$1" | awk '{print $3}')
+	case "$_perm" in ?????w* | ????????w*) return 1 ;; esac
+	[ "$_owner" = 0 ]
+}
+
+# load_stored <agent.env>: every setting stored in an earlier install that is
+# not set in this run's environment (set to empty counts as set). Names of the
+# settings taken over go to KEPT. The file is read in a subshell, so only the
+# names in SETTINGS come back, each re-quoted; validate checks the values.
+KEPT=""
+load_stored() {
+	[ -f "$1" ] || return 0
+	trusted "$1" || die "refusing $1: it must be owned by root and not group- or world-writable"
+	# shellcheck disable=SC2086 # SETTINGS is a list of names
+	_stored=$(
+		unset $SETTINGS
+		_path=$PATH
+		# shellcheck disable=SC1090
+		. "$1" >/dev/null 2>&1 || exit 1
+		PATH=$_path # agent.env sets the agent's PATH; the installer keeps its own
+		for _v in $SETTINGS; do
+			eval "[ -n \"\${$_v+x}\" ]" || continue
+			eval "_x=\$$_v"
+			printf '[ -n "${%s+x}" ] || { %s=%s; KEPT="$KEPT %s"; }\n' "$_v" "$_v" "$(shq "$_x")" "$_v"
+		done
+	) || die "could not read $1"
+	eval "$_stored"
+}
+
+# stored_schedule <timer> <cron.d file>: for installs from before agent.env kept
+# the schedule, take it from the existing timer or cron line, if it validates.
+# A schedule set in this run (even empty) wins.
+stored_schedule() {
+	if [ -z "${LABWARDEN_SCHEDULE+x}" ] && [ -f "$1" ]; then
+		_x=$(sed -n 's/^OnCalendar=//p' "$1" | head -n1)
+		matches "$_x" '[A-Za-z0-9*:/,. ~-]{1,100}' && LABWARDEN_SCHEDULE=$_x && KEPT="$KEPT LABWARDEN_SCHEDULE"
+	fi
+	if [ -z "${LABWARDEN_CRON+x}" ]; then
+		if [ -f "$2" ]; then _x=$(grep labwarden-agent "$2" || :); else _x=$(crontab -l 2>/dev/null | grep labwarden-agent || :); fi
+		_x=$(printf '%s\n' "$_x" | head -n1 | awk '{print $1, $2, $3, $4, $5}')
+		matches "$_x" '[0-9*/,-]+( [0-9*/,-]+){4}' && LABWARDEN_CRON=$_x && KEPT="$KEPT LABWARDEN_CRON"
+	fi
+	return 0
+}
+
+# need_token <state dir>: true unless this host already holds a credential for
+# the host name it will use.
+need_token() {
+	[ -f "$1/credential" ] || return 0
+	[ "$(cat "$1/credential.host" 2>/dev/null)" != "${LABWARDEN_HOST:-$(hostname 2>/dev/null || cat /etc/hostname)}" ]
 }
 
 # fetch <url> <file>: from the dashboard, never following a redirect elsewhere.
@@ -104,8 +178,15 @@ if [ "${1:-}" = "--uninstall" ]; then
 	exit 0
 fi
 
+if [ -f "$CONF_DIR/agent.env" ]; then
+	load_stored "$CONF_DIR/agent.env"
+	stored_schedule "$UNIT_DIR/labwarden-agent.timer" /etc/cron.d/labwarden-agent
+	say "updating the existing install; kept from before:${KEPT:- nothing}"
+fi
 : "${LABWARDEN_URL:?set LABWARDEN_URL to the dashboard URL}"
-: "${LABWARDEN_TOKEN:?set LABWARDEN_TOKEN to an enrollment token from Settings}"
+if [ -z "${LABWARDEN_TOKEN:-}" ] && need_token /var/lib/labwarden; then
+	die "set LABWARDEN_TOKEN to an enrollment token from Settings (this host has not enrolled under this name)"
+fi
 LABWARDEN_URL=${LABWARDEN_URL%/}
 validate
 if plain_http_remote "$LABWARDEN_URL"; then
@@ -136,7 +217,7 @@ else
 	tar -xzof "$TMP/$tarball" -C "$TMP" syft
 	install -m 755 "$TMP/syft" /usr/local/bin/syft
 fi
-# Agents before 2.0 kept their own 3+ GB copy of the Grype DB here.
+# Agents from before LabWarden 0.1.0 kept their own 3+ GB copy of the Grype DB here.
 if [ -d /var/lib/labwarden/grype-db ]; then
 	rm -rf /var/lib/labwarden/grype-db
 	say "removed the old local grype DB (/var/lib/labwarden/grype-db)"
@@ -148,7 +229,7 @@ verify "$TMP/agent" "$AGENT_SHA256" || die "the agent script does not match the 
 install -m 755 "$TMP/agent" "$BIN"
 say "agent installed at $BIN"
 
-# 3. configuration (contains the enrollment token: root-only). The agent enrolls
+# 3. configuration (contains the enrollment token, if any: root-only). The agent enrolls
 #    on its first run and keeps its own credential in /var/lib/labwarden.
 mkdir -p "$CONF_DIR" /var/lib/labwarden
 chmod 700 "$CONF_DIR" /var/lib/labwarden
@@ -160,7 +241,7 @@ fi
 umask 077
 {
 	printf 'LABWARDEN_URL=%s\n' "$(shq "$LABWARDEN_URL")"
-	printf 'LABWARDEN_TOKEN=%s\n' "$(shq "$LABWARDEN_TOKEN")"
+	[ -n "${LABWARDEN_TOKEN:-}" ] && printf 'LABWARDEN_TOKEN=%s\n' "$(shq "$LABWARDEN_TOKEN")"
 	[ -n "${LABWARDEN_HOST:-}" ] && printf 'LABWARDEN_HOST=%s\n' "$(shq "$LABWARDEN_HOST")"
 	printf 'LABWARDEN_GROUP=%s\n' "$(shq "${LABWARDEN_GROUP:-default}")"
 	[ -n "${LABWARDEN_SCAN_PATHS+x}" ] && printf 'LABWARDEN_SCAN_PATHS=%s\n' "$(shq "$LABWARDEN_SCAN_PATHS")"
@@ -168,6 +249,13 @@ umask 077
 	printf 'LABWARDEN_INTERVAL=%s\n' "$(shq "${LABWARDEN_INTERVAL:-21600}")"
 	[ -n "${LABWARDEN_CA_FILE:-}" ] && printf 'LABWARDEN_CA_FILE=%s\n' "$(shq "$CONF_DIR/ca.pem")"
 	[ -n "${LABWARDEN_DOCKER_URL:-}" ] && printf 'LABWARDEN_DOCKER_URL=%s\n' "$(shq "$LABWARDEN_DOCKER_URL")"
+	[ -n "${LABWARDEN_SCHEDULE:-}" ] && printf 'LABWARDEN_SCHEDULE=%s\n' "$(shq "$LABWARDEN_SCHEDULE")"
+	[ -n "${LABWARDEN_CRON:-}" ] && printf 'LABWARDEN_CRON=%s\n' "$(shq "$LABWARDEN_CRON")"
+	[ -n "${LABWARDEN_EXCLUDES+x}" ] && printf 'LABWARDEN_EXCLUDES=%s\n' "$(shq "$LABWARDEN_EXCLUDES")"
+	for _v in LABWARDEN_DOCKER_LABEL LABWARDEN_KIND LABWARDEN_DOCKER_SOCK; do
+		eval "_x=\${$_v:-}"
+		[ -z "$_x" ] || printf '%s=%s\n' "$_v" "$(shq "$_x")"
+	done
 	printf "PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\n"
 } >"$CONF_DIR/agent.env"
 chown 0:0 "$CONF_DIR/agent.env"
