@@ -130,8 +130,8 @@ function AgentSetup() {
             <CodeBlock code={docker} />
             <Text textStyle="xs" color="fg.muted">
               Images that disappear from the host are retired from the dashboard after the next successful run. To update the agent, remove the
-              container and run this snippet again: it pulls the current agent image. Keep the <Code size="sm">labwarden-agent-db</Code> volume, it holds the
-              host's credential.
+              container and run this snippet again without <Code size="sm">LABWARDEN_TOKEN</Code>: its image line is the current agent. Keep the{" "}
+              <Code size="sm">labwarden-agent-db</Code> volume; it holds the host's credential, so no token is needed.
             </Text>
           </Stack>
         </Tabs.Content>
