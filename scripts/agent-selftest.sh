@@ -54,6 +54,79 @@ check "shq survives quotes" 0 sh -c ". /dev/stdin; [ \"\$v\" = \"a'b \\\$(id)\" 
 v=$(shq "a'b \$(id)")
 EOT
 
+# Re-running install.sh over an earlier install: agent.env gives the defaults,
+# this run's environment (even an empty value) wins, validate checks the result.
+T=$(mktemp -d)
+A=$T/agent.env
+cat >"$A" <<'EOT'
+LABWARDEN_URL='https://labwarden.lan:8443'
+LABWARDEN_TOKEN='vxe_0123456789abcdef0123'
+LABWARDEN_HOST='web1'
+LABWARDEN_GROUP='bob'\''s lab'
+LABWARDEN_SCAN_PATHS='/opt /srv'
+LABWARDEN_CA_FILE='/etc/hostname'
+LABWARDEN_DOCKER_URL='tcp://socket-proxy:2375'
+LABWARDEN_EXCLUDES=''
+LABWARDEN_DOCKER_LABEL='labwarden.scan=true'
+PATH='/nonexistent'
+EOT
+chmod 600 "$A"
+printf '[Timer]\nOnCalendar=*-*-* 02:00:00\n' >"$T/timer"
+printf 'SHELL=/bin/sh\n17 */6 * * * root /usr/local/bin/labwarden-agent >>/var/log/labwarden-agent.log 2>&1\n' >"$T/cron"
+after() { # after <agent.env> <assignments> <command...>: merge the file under them, validate, run the command
+	_f=$1 _a=$2
+	shift 2
+	# shellcheck disable=SC2086
+	unset $SETTINGS
+	KEPT=""
+	eval "$_a"
+	load_stored "$_f" && stored_schedule "$T/timer" "$T/cron" && validate && "$@"
+}
+check "update: stored URL, token, host, group kept" 0 after "$A" : eval '[ "$LABWARDEN_URL" = https://labwarden.lan:8443 ] &&
+	[ "$LABWARDEN_TOKEN" = vxe_0123456789abcdef0123 ] && [ "$LABWARDEN_HOST" = web1 ] && [ "$LABWARDEN_GROUP" = "bob'"'"'s lab" ]'
+check "update: stored CA file, socket proxy, scan paths kept" 0 after "$A" : eval '[ "$LABWARDEN_CA_FILE" = /etc/hostname ] &&
+	[ "$LABWARDEN_DOCKER_URL" = tcp://socket-proxy:2375 ] && [ "$LABWARDEN_SCAN_PATHS" = "/opt /srv" ]'
+check "update: hand-added agent settings kept, empty excludes too" 0 after "$A" : eval '[ "$LABWARDEN_DOCKER_LABEL" = labwarden.scan=true ] &&
+	[ -n "${LABWARDEN_EXCLUDES+x}" ] && [ -z "$LABWARDEN_EXCLUDES" ]'
+check "update: the file's PATH is not taken" 0 after "$A" : eval '[ "$PATH" != /nonexistent ]'
+check "update: kept settings are named, values are not" 0 after "$A" : eval '
+	case "$KEPT" in *vxe_* | *web1*) exit 1 ;; *" LABWARDEN_TOKEN"*" LABWARDEN_HOST"*) ;; *) exit 1 ;; esac'
+check "update: a setting in the environment wins" 0 after "$A" 'LABWARDEN_HOST=web2 LABWARDEN_TOKEN=vxe_abcdefabcdefabcdef' eval '
+	[ "$LABWARDEN_HOST" = web2 ] && [ "$LABWARDEN_TOKEN" = vxe_abcdefabcdefabcdef ] && case "$KEPT" in *HOST* | *TOKEN*) exit 1 ;; esac'
+check "update: an empty setting in the environment wins" 0 after "$A" 'LABWARDEN_SCAN_PATHS=""' eval '
+	[ -n "${LABWARDEN_SCAN_PATHS+x}" ] && [ -z "$LABWARDEN_SCAN_PATHS" ]'
+check "update: old timer schedule kept" 0 after "$A" : eval '[ "$LABWARDEN_SCHEDULE" = "*-*-* 02:00:00" ]'
+check "update: old cron schedule kept" 0 after "$A" : eval '[ "$LABWARDEN_CRON" = "17 */6 * * *" ]'
+check "update: an empty schedule in the environment wins" 0 after "$A" 'LABWARDEN_CRON="" LABWARDEN_SCHEDULE=""' eval '
+	[ -z "$LABWARDEN_CRON$LABWARDEN_SCHEDULE" ]'
+printf 'LABWARDEN_URL=http://x:8080\nLABWARDEN_SCHEDULE=daily\n' >"$T/sched.env"
+printf "LABWARDEN_URL=http://x:8080\nLABWARDEN_GROUP='a\nb'\n" >"$T/ctrl.env"
+printf "LABWARDEN_URL=http://x:8080\nLABWARDEN_CRON='5 * * * *\n* * * * * root sh'\n" >"$T/cron.env"
+printf "LABWARDEN_URL=http://x:8080\nLABWARDEN_DOCKER_SOCK='/run/d\033[31m.sock'\n" >"$T/esc.env"
+chmod 600 "$T"/*.env
+check "update: a stored schedule beats the old timer" 0 after "$T/sched.env" : eval '[ "$LABWARDEN_SCHEDULE" = daily ]'
+check "update: a stored newline is refused" 1 after "$T/ctrl.env" : true
+check "update: a stored cron line with a newline is refused" 1 after "$T/cron.env" : true
+check "update: a stored hand-added setting with a control character is refused" 1 after "$T/esc.env" : true
+printf '[Timer]\nOnCalendar=daily;id\n' >"$T/timer"
+check "update: an odd old timer schedule is ignored" 0 after "$A" : eval '[ -z "${LABWARDEN_SCHEDULE:-}" ]'
+chmod 620 "$A"
+check "update: a group-writable agent.env is refused" 1 after "$A" : true
+chmod 602 "$A"
+check "update: a world-writable agent.env is refused" 1 after "$A" : true
+chmod 600 "$A" && chown 1000 "$A"
+check "update: an agent.env not owned by root is refused" 1 after "$A" : true
+mkdir "$T/state"
+check "token needed before enrollment" 0 need_token "$T/state"
+printf vxa_x >"$T/state/credential" && printf web1 >"$T/state/credential.host"
+check "no token needed once enrolled" 1 eval 'LABWARDEN_HOST=web1 && need_token "$T/state"'
+check "token needed under a new host name" 0 eval 'LABWARDEN_HOST=web2 && need_token "$T/state"'
+rm -rf "$T"
+check "a fresh install without a token stops before any download" 0 sh -c '
+	[ ! -e /etc/labwarden/agent.env ] && [ ! -e /var/lib/labwarden/credential ] || exit 1
+	! env -u LABWARDEN_TOKEN LABWARDEN_URL=http://labwarden.lan:8080 sh agent/install.sh >/tmp/lwi.out 2>&1 &&
+	grep -q "set LABWARDEN_TOKEN" /tmp/lwi.out'
+
 eval "$(sed -n '/^json_str()/,/^}/p; /^printable()/,/^}/p; /^auth_header()/,/^}/p; /^docker_url_ok()/,/^}/p' agent/labwarden-agent.sh)"
 check "agent: socket proxy URL passes" 0 docker_url_ok tcp://socket-proxy:2375
 check "agent: socket proxy IPv6 URL passes" 0 docker_url_ok 'tcp://[fd00::2]:2375'

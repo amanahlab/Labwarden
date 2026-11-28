@@ -15,14 +15,26 @@ export const TTL_OPTIONS: [string, string][] = [
 
 export type AgentKind = "vm" | "docker" | "compose"
 
+// Download install.sh and check it against the SHA-256 from GET /system.
+function installerDownload(sha256?: string): string {
+  return `curl -fsSL -o lw-install.sh ${window.location.origin}/install.sh
+echo "${sha256 || "<sha256>"}  lw-install.sh" | sha256sum -c`
+}
+
+// Updates an installed Linux agent: install.sh keeps the settings in
+// /etc/labwarden/agent.env, URL included, and an enrolled host needs no token.
+export function agentUpdateSnippet(sha256?: string): string {
+  return `${installerDownload(sha256)}
+sudo sh lw-install.sh`
+}
+
 // sha256 is of this dashboard's install.sh (GET /system); token is an
 // enrollment token value. Both fall back to a placeholder the user replaces.
 export function agentSnippets(opts: { sha256?: string; token?: string }): Record<AgentKind, string> {
   const url = window.location.origin
   const token = opts.token || "<token>"
   return {
-    vm: `curl -fsSL -o lw-install.sh ${url}/install.sh
-echo "${opts.sha256 || "<sha256>"}  lw-install.sh" | sha256sum -c
+    vm: `${installerDownload(opts.sha256)}
 sudo LABWARDEN_URL=${url} LABWARDEN_TOKEN=${token} LABWARDEN_GROUP=homelab sh lw-install.sh`,
     docker: `docker run -d --name labwarden-agent --restart unless-stopped \\
   --read-only --tmpfs /tmp --cap-drop ALL --cap-add DAC_OVERRIDE \\

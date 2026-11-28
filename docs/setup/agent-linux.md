@@ -75,7 +75,7 @@ Don't work around certificate errors with `curl -k`. That turns off the very che
 
 ## Options
 
-Pass these on the installer's command line, next to `LABWARDEN_URL` and `LABWARDEN_TOKEN`.
+Pass these on the installer's command line, next to `LABWARDEN_URL` and `LABWARDEN_TOKEN`. The installer saves them in `/etc/labwarden/agent.env`, and a later run keeps them.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -115,11 +115,31 @@ A scan of a whole machine usually takes one to a few minutes.
 
 ## Changing settings or updating
 
-Run the download, check, run steps again with the new options. The installer rewrites `/etc/labwarden/agent.env` from the options you give it, so **pass every option again**, including `LABWARDEN_CA_FILE` and `LABWARDEN_DOCKER_URL` if you use them. A fresh token is fine: a host that already enrolled keeps its credential and doesn't use the token again.
+Copy the commands from **Settings → Connect a host → Linux VM → Update an installed Linux agent**. They look like this:
+
+```bash
+curl -fsSL -o lw-install.sh https://labwarden.example.lan/install.sh
+echo "<sha256 from Settings>  lw-install.sh" | sha256sum -c
+sudo sh lw-install.sh
+```
+
+With a self-signed or private certificate, add `--cacert ca.pem` to the `curl` line as in the first install. Your copy of `ca.pem` still works, or use `sudo curl --cacert /etc/labwarden/ca.pem ...`, because `/etc/labwarden` is readable by root only.
+
+The installer keeps the settings in `/etc/labwarden/agent.env`, the dashboard address and the schedule included, and installs the agent that matches your dashboard. A host that already enrolled needs no token.
+
+To change a setting, pass only that one. A setting you pass replaces the stored one, and an empty value (`LABWARDEN_DOCKER_URL=""`) clears it:
+
+```bash
+sudo LABWARDEN_GROUP=media sh lw-install.sh
+```
+
+The installer prints which settings it kept. It refuses an `agent.env` that is not owned by root or that others can write to, and checks the stored settings like new ones.
+
+Installers from LabWarden 0.4.0 and earlier rewrote `agent.env` from the options given on that run. Update with the steps above and your settings stay.
 
 ## Renaming, moving or retiring a host
 
-- **Renamed the machine?** The credential belongs to the old name, so the agent enrolls again under the new name. It needs a valid token in `agent.env`, so re-run the installer with a fresh token.
+- **Renamed the machine?** The credential belongs to the old name, so the agent enrolls again under the new name. It needs a valid token, so re-run the installer with a fresh `LABWARDEN_TOKEN`, and with `LABWARDEN_HOST=<new name>` if you had set a host name. Without a token, passed or still in `agent.env`, the installer stops.
 - **Re-installing the OS under the same name?** On the host's page in the dashboard, click **Reset credential**, then install the agent again. Without the reset, the dashboard refuses a second enrollment for a name that already has one.
 - **Retiring the machine?** Uninstall the agent, then delete the host in the dashboard. Deleting the host also revokes its credential.
 
