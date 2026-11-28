@@ -25,7 +25,7 @@ import {
 import { LuBell, LuCloud, LuDownload, LuKeyRound, LuLogOut, LuPlay, LuPlus, LuRefreshCw, LuTrash2 } from "react-icons/lu"
 import { api, type AgentCredential, type CentralTarget, type SystemInfo, type Token } from "@/lib/api"
 import { ago, dateTime, interval } from "@/lib/format"
-import { agentSnippets, TTL_OPTIONS } from "@/lib/agent"
+import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { useSheet } from "@/lib/useSheet"
 import { CodeBlock, DataTable, Empty, ErrorBox, Header, Mono, PageHeader, Panel, Select, Step } from "@/components/common"
 import { Sheet, SheetBody, SheetFooter } from "@/components/Sheet"
@@ -112,6 +112,13 @@ function AgentSetup() {
             <Step n={3} title="Check progress">
               <CodeBlock code={"journalctl -u labwarden-agent -f      # systemd\ntail -f /var/log/labwarden-agent.log  # cron"} />
             </Step>
+            <Step n={4} title="Update an installed Linux agent">
+              <CodeBlock code={agentUpdateSnippet(sys.data?.install_sha256)} />
+              <Text textStyle="xs" color="fg.muted">
+                Running the installer again keeps the host's settings and needs no token; pass a variable only to change it, such as{" "}
+                <Code size="sm">sudo LABWARDEN_GROUP=media sh lw-install.sh</Code>.
+              </Text>
+            </Step>
           </Stack>
         </Tabs.Content>
         <Tabs.Content value="docker">
@@ -122,7 +129,9 @@ function AgentSetup() {
             </Text>
             <CodeBlock code={docker} />
             <Text textStyle="xs" color="fg.muted">
-              Images that disappear from the host are retired from the dashboard after the next successful run.
+              Images that disappear from the host are retired from the dashboard after the next successful run. To update the agent, remove the
+              container and run this snippet again: it pulls the current agent image. Keep the <Code size="sm">labwarden-agent-db</Code> volume, it holds the
+              host's credential.
             </Text>
           </Stack>
         </Tabs.Content>
