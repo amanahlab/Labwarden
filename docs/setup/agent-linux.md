@@ -123,6 +123,8 @@ echo "<sha256 from Settings>  lw-install.sh" | sha256sum -c
 sudo sh lw-install.sh
 ```
 
+With a self-signed or private certificate, add `--cacert ca.pem` to the `curl` line as in the first install. Your copy of `ca.pem` still works, or use `sudo curl --cacert /etc/labwarden/ca.pem ...`, because `/etc/labwarden` is readable by root only.
+
 The installer keeps the settings in `/etc/labwarden/agent.env`, the dashboard address and the schedule included, and installs the agent that matches your dashboard. A host that already enrolled needs no token.
 
 To change a setting, pass only that one. A setting you pass replaces the stored one, and an empty value (`LABWARDEN_DOCKER_URL=""`) clears it:
