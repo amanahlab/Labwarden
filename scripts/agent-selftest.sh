@@ -254,4 +254,52 @@ check "a lock holding the agent's own pid is stale" 0 sh -c '
 		LABWARDEN_TOKEN=vxe_0123456789abcdef0123 ENV_FILE=/nonexistent exec sh agent/labwarden-agent.sh" >/tmp/lws/out 2>&1
 	grep -q "removing stale lock" /tmp/lws/out'
 
+# export_container fails when the export or tar fails (#66: tar under
+# RestrictSUIDSGID unpacked only empty directories, and the scan found nothing).
+eval "$(sed -n '/^export_container()/,/^}/p' agent/labwarden-agent.sh)"
+WORK=$(mktemp -d)
+mkdir -p "$WORK/src/etc" "$WORK/stub" "$WORK/bin"
+echo ID=test >"$WORK/src/etc/os-release"
+head -c 200000 /dev/urandom >"$WORK/src/etc/big"
+(cd "$WORK/src" && tar -cf "$WORK/good.tar" etc)
+head -c 100000 "$WORK/good.tar" >"$WORK/cut.tar"
+(cd "$WORK/src" && rm -f etc/os-release etc/big && mkdir -p tmp && tar -cf "$WORK/noetc.tar" tmp)
+printf '#!/bin/sh\nexit 0\n' >"$WORK/stub/jq"
+printf '#!/bin/sh\nmkdir -p "$4/etc"\necho "tar: ./etc/os-release: Cannot open: Function not implemented" >&2\nexit 2\n' >"$WORK/bin/tar"
+chmod +x "$WORK/stub/jq" "$WORK/bin/tar"
+EXPORT=good.tar
+docker_api() { # docker_api <path> -o <file>: the stream is $EXPORT
+	[ "$EXPORT" != none ] || { echo "curl: (22) 404" >&2 && return 22; }
+	cp "$WORK/$EXPORT" "$3"
+}
+unpack() { # unpack <export> [PATH prefix]: export_container into a fresh dir
+	rm -rf "$WORK/root"
+	EXPORT=$1 PATH="${2:+$2:}$WORK/stub:$PATH" export_container c1 "$WORK/root"
+}
+check "export_container unpacks a valid export" 0 sh -c "$(sed -n '/^export_container()/,/^}/p' agent/labwarden-agent.sh)
+	WORK=$WORK; PATH=$WORK/stub:\$PATH
+	docker_api() { cp $WORK/good.tar \"\$3\"; }
+	export_container c1 $WORK/ok && [ -s $WORK/ok/etc/os-release ] && [ ! -e $WORK/export.tar ]"
+check "export_container fails on a truncated export" 1 unpack cut.tar
+check "export_container removes the export file" 1 test -e "$WORK/export.tar"
+check "export_container fails when tar exits 2, even with etc/ unpacked" 1 unpack good.tar "$WORK/bin"
+check "the failed tar left etc/ behind" 0 test -d "$WORK/root/etc"
+check "the tar error is kept" 0 grep -q "tar exit 2: .*Function not implemented" "$WORK/export.err"
+check "export_container fails when the export fails" 1 unpack none
+check "the export error is kept" 0 grep -q "curl: (22)" "$WORK/export.err"
+check "export_container fails without etc or usr" 1 unpack noetc.tar
+if ! command -v jq >/dev/null 2>&1; then
+	cat >"$WORK/bin/docker" <<EOT
+#!/bin/sh
+[ "\$1 \$2" = "export -o" ] && cp "$WORK/\$EXPORT" "\$3"
+EOT
+	chmod +x "$WORK/bin/docker"
+	rm -f "$WORK/bin/tar"
+	check "export_container over the docker CLI unpacks a valid export" 0 env EXPORT=good.tar PATH="$WORK/bin:$PATH" sh -c "WORK=$WORK; $(sed -n '/^export_container()/,/^}/p' agent/labwarden-agent.sh)
+export_container c1 $WORK/cli && [ -s $WORK/cli/etc/os-release ]"
+	check "export_container over the docker CLI fails on a truncated export" 1 env EXPORT=cut.tar PATH="$WORK/bin:$PATH" sh -c "WORK=$WORK; $(sed -n '/^export_container()/,/^}/p' agent/labwarden-agent.sh)
+export_container c1 $WORK/cli2"
+fi
+rm -rf "$WORK"
+
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" && exit 1; }
