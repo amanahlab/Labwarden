@@ -157,3 +157,31 @@ func TestPrepareTempDirClearsOnlyItsOwn(t *testing.T) {
 		t.Fatalf("a TMPDIR outside the data directory was emptied: %v", err)
 	}
 }
+
+func TestProbeAddr(t *testing.T) {
+	for _, tc := range []struct {
+		addr, want string
+		wantErr    bool
+	}{
+		{addr: ":8080", want: "127.0.0.1:8080"},
+		{addr: "0.0.0.0:8080", want: "127.0.0.1:8080"},
+		{addr: "[::]:8080", want: "127.0.0.1:8080"},
+		{addr: "127.0.0.1:9000", want: "127.0.0.1:9000"},
+		{addr: "[::1]:8080", want: "[::1]:8080"},
+		{addr: "192.168.1.10:8080", want: "192.168.1.10:8080"},
+		{addr: "localhost:8080", want: "localhost:8080"},
+		{addr: "8080", wantErr: true},
+		{addr: "", wantErr: true},
+	} {
+		got, err := probeAddr(tc.addr)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("probeAddr(%q) = %q, want an error", tc.addr, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("probeAddr(%q) = %q, %v; want %q", tc.addr, got, err, tc.want)
+		}
+	}
+}
