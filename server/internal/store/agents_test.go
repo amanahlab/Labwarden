@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -200,4 +202,71 @@ func TestTokenFromBeforeEnrollmentEnrolls(t *testing.T) {
 	if _, err := s.Enroll(ctx, old, "vm-1", ""); err != nil {
 		t.Fatalf("enroll with an old token: %v", err)
 	}
+}
+
+// Enroll runs in one write transaction on the single writer connection, so
+// racing enrollments cannot both pass the one-credential-per-host check or
+// overspend a token (#12).
+func TestConcurrentEnroll(t *testing.T) {
+	const n = 20
+	ctx := context.Background()
+	race := func(enroll func(i int) error) (ok int, errs []error) {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				err := enroll(i)
+				mu.Lock()
+				defer mu.Unlock()
+				if err == nil {
+					ok++
+				} else {
+					errs = append(errs, err)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		return ok, errs
+	}
+
+	t.Run("same host", func(t *testing.T) {
+		s := openTest(t)
+		_, tok, _ := s.CreateToken(ctx, "lab", 0, 0)
+		ok, errs := race(func(int) error { _, err := s.Enroll(ctx, tok, "vm-1", ""); return err })
+		if ok != 1 {
+			t.Fatalf("%d enrollments of one host succeeded, want 1", ok)
+		}
+		for _, err := range errs {
+			if !errors.Is(err, ErrConflict) {
+				t.Fatalf("losing enrollment: %v, want ErrConflict", err)
+			}
+		}
+		creds, err := s.ListCredentials(ctx)
+		if err != nil || len(creds) != 1 {
+			t.Fatalf("credentials = %+v, %v; want one", creds, err)
+		}
+	})
+
+	t.Run("single-use token", func(t *testing.T) {
+		s := openTest(t)
+		_, tok, _ := s.CreateToken(ctx, "once", 0, 1)
+		ok, errs := race(func(i int) error { _, err := s.Enroll(ctx, tok, fmt.Sprintf("vm-%d", i), ""); return err })
+		if ok != 1 {
+			t.Fatalf("%d enrollments with a single-use token succeeded, want 1", ok)
+		}
+		for _, err := range errs {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("losing enrollment: %v, want ErrUnauthorized", err)
+			}
+		}
+		toks, err := s.ListTokens(ctx)
+		if err != nil || len(toks) != 1 || toks[0].Uses != 1 {
+			t.Fatalf("tokens = %+v, %v; want one token used once", toks, err)
+		}
+	})
 }
