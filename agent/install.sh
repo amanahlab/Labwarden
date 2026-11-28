@@ -283,7 +283,9 @@ TimeoutStartSec=2h
 # Root is needed to read every file and the Docker socket, nothing more:
 # read-only everywhere except the agent's state, no privilege gain.
 # CAP_DAC_OVERRIDE lets it unpack a container filesystem with read-only
-# directories into its private /var/tmp.
+# directories into its private /var/tmp. No RestrictSUIDSGID: under it GNU tar
+# 1.35 (openat2) cannot create files, so container exports unpack empty; the
+# agent clears setuid/setgid bits itself after unpacking.
 Environment=XDG_CACHE_HOME=/var/lib/labwarden/cache
 # Image exports and Syft's unpacked layers go to the private /var/tmp, on disk
 # (the private /tmp sits in the host's /tmp, a tmpfs on Debian 13, Fedora and
@@ -302,7 +304,6 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
