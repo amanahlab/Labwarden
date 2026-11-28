@@ -111,6 +111,58 @@ func TestCentralHostCannotEnroll(t *testing.T) {
 	}
 }
 
+// A central target cannot take the name of an agent host (#9).
+func TestCentralTargetRefusesAgentHostName(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	_, tok, _ := s.CreateToken(ctx, "lab", 0, 0)
+	if _, err := s.Enroll(ctx, tok, "vm-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20", HostName: "vm-1"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("central target named after an enrolled host: %v, want ErrConflict", err)
+	}
+	// A host row an agent wrote still counts once its credential is reset.
+	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "vm-2", Kind: "docker"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20", HostName: "vm-2"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("central target named after an agent host row: %v, want ErrConflict", err)
+	}
+	// Central host names, including one already scanned centrally, stay usable.
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20"}); err != nil {
+		t.Fatalf("default host name: %v", err)
+	}
+	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "registry", Kind: "central"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "nginx:1.27", HostName: "registry"}); err != nil {
+		t.Fatalf("existing central host: %v", err)
+	}
+	targets, err := s.ListCentralTargets(ctx)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("targets = %+v, %v; want only the two central ones", targets, err)
+	}
+}
+
+// An agent cannot enroll under the host name of a central target, even
+// before its first scan has created the host row (#9).
+func TestEnrollRefusesCentralTargetName(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20", HostName: "registry"}); err != nil {
+		t.Fatal(err)
+	}
+	_, tok, _ := s.CreateToken(ctx, "lab", 0, 1)
+	if _, err := s.Enroll(ctx, tok, "registry", ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("enroll under a central target's name: %v, want ErrConflict", err)
+	}
+	// The refused enrollment did not spend the single-use token.
+	if _, err := s.Enroll(ctx, tok, "vm-1", ""); err != nil {
+		t.Fatalf("enroll another host: %v", err)
+	}
+}
+
 func TestDeleteHostEndsCredential(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)

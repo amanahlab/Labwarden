@@ -107,8 +107,9 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.agentAuthFailed(r, ip, "enrollment refused: "+strings.TrimPrefix(err.Error(), "unauthorized: "))
 		writeErr(w, http.StatusUnauthorized, "enrollment token is unknown, revoked, expired or used up")
 	case errors.Is(err, store.ErrConflict):
-		s.event(r, "warn", "auth", body.Host, "", "refused to enroll "+body.Host+" again from "+ip+": it already has an agent credential")
-		writeErr(w, http.StatusConflict, strings.TrimPrefix(err.Error(), "conflict: "))
+		msg := strings.TrimPrefix(err.Error(), "conflict: ")
+		s.event(r, "warn", "auth", body.Host, "", "refused to enroll "+body.Host+" from "+ip+": "+msg)
+		writeErr(w, http.StatusConflict, msg)
 	case err != nil:
 		s.storeErr(w, r, err)
 	default:
