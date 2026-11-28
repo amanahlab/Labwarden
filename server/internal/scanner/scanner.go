@@ -35,6 +35,8 @@ type Scanner struct {
 	dbDir    string       // grype's cache dir; see db.go
 	dbLock   sync.RWMutex // scans read-lock; swapping in a new DB write-locks
 	updating atomic.Bool  // a DB update is running
+	// warns once when the DB's metadata can't be read and "grype db status" is used
+	fallbackWarn sync.Once
 
 	mu     sync.Mutex
 	status Status
@@ -63,8 +65,8 @@ func (s *Scanner) Status() Status {
 	return s.status
 }
 
-// Init finds the grype binary. The DB on disk is found by the first UpdateDB:
-// reading its status cold takes about 20 seconds, too long to hold up startup.
+// Init finds the grype binary. The DB on disk is found by the first UpdateDB,
+// which the jobs queue at every start.
 func (s *Scanner) Init(ctx context.Context) {
 	s.refreshVersion(ctx)
 }

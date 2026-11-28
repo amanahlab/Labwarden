@@ -2,14 +2,18 @@ package scanner
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	_ "modernc.org/sqlite" // reads the DB's metadata
 )
 
 // The vulnerability DB is about 3.4 GB. Only updateDB downloads it: scans run
@@ -45,7 +49,111 @@ type dbStatus struct {
 	Valid         bool   `json:"valid"`
 }
 
+// grype v0.121.2 keeps the v6 DB in <cache dir>/6: vulnerability.db, and
+// import.json with the DB's xxh64 digest (grype/db/v6/db.go, import_metadata.go).
+const (
+	dbModel        = 6
+	dbFile         = "vulnerability.db"
+	importMetaFile = "import.json"
+)
+
+// defaultMaxDBAge is grype's db.max-allowed-built-age default
+// (grype/db/v6/installation/curator.go): grype refuses an older DB.
+const defaultMaxDBAge = 120 * time.Hour
+
+// errDBUnreadable means the DB's metadata could not be read directly, for
+// example because grype changed its schema; dbStatus then asks grype.
+var errDBUnreadable = errors.New("unreadable grype DB metadata")
+
+// dbStatus reports the DB's build date and whether grype would use it. It
+// reads the metadata straight from the DB rather than running
+// "grype db status", which hashes the whole 3.4 GB file: grype already checked
+// the download's digest when it wrote import.json.
 func (s *Scanner) dbStatus(ctx context.Context, dbDir string) (dbStatus, error) {
+	ds, err := readDBStatus(ctx, dbDir, time.Now())
+	if !errors.Is(err, errDBUnreadable) {
+		return ds, err
+	}
+	s.fallbackWarn.Do(func() {
+		s.log.Warn("cannot read the grype DB metadata; using grype db status, which hashes the whole DB", "err", err)
+	})
+	return s.grypeDBStatus(ctx, dbDir)
+}
+
+// readDBStatus applies grype's checks except the hash: import.json holds an
+// xxh64 digest, db_metadata has model 6, and the DB is not older than the
+// maximum age. A missing DB is not valid and not an error.
+func readDBStatus(ctx context.Context, dbDir string, now time.Time) (dbStatus, error) {
+	dir := filepath.Join(dbDir, strconv.Itoa(dbModel))
+	path := filepath.Join(dir, dbFile)
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return dbStatus{}, nil
+		}
+		return dbStatus{}, err
+	}
+	var im struct {
+		Digest string `json:"digest"`
+	}
+	b, err := os.ReadFile(filepath.Join(dir, importMetaFile))
+	if err != nil || json.Unmarshal(b, &im) != nil || !strings.HasPrefix(im.Digest, "xxh64:") {
+		return dbStatus{}, nil // grype refuses a DB without it
+	}
+
+	// immutable=1: no locks and no journal files. The DB is never written in
+	// place; a new one is swapped in with renames.
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+	if err != nil {
+		return dbStatus{}, fmt.Errorf("%w: %v", errDBUnreadable, err)
+	}
+	defer db.Close()
+	var built string
+	var model, revision, addition int
+	// CAST keeps the driver from converting the datetime column by its own
+	// rules; grype stores text like "2026-11-27 06:22:11+00:00".
+	err = db.QueryRowContext(ctx,
+		`SELECT CAST(build_timestamp AS TEXT), model, revision, addition FROM db_metadata LIMIT 1`).
+		Scan(&built, &model, &revision, &addition)
+	if errors.Is(err, sql.ErrNoRows) {
+		return dbStatus{}, nil
+	}
+	if err != nil {
+		return dbStatus{}, fmt.Errorf("%w: %v", errDBUnreadable, err)
+	}
+	t, err := parseDBTime(built)
+	if err != nil {
+		return dbStatus{}, fmt.Errorf("%w: build_timestamp %q", errDBUnreadable, built)
+	}
+	return dbStatus{
+		SchemaVersion: fmt.Sprintf("v%d.%d.%d", model, revision, addition),
+		Built:         t.UTC().Format(time.RFC3339),
+		Valid:         model == dbModel && !tooOld(t, now),
+	}, nil
+}
+
+func parseDBTime(v string) (time.Time, error) {
+	t, err := time.Parse("2006-01-02 15:04:05.999999999-07:00", v)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339Nano, v)
+	}
+	return t, err
+}
+
+// tooOld follows grype's age check, with the GRYPE_DB_VALIDATE_AGE and
+// GRYPE_DB_MAX_ALLOWED_BUILT_AGE overrides that grypeEnv passes on to grype.
+func tooOld(built, now time.Time) bool {
+	if v, err := strconv.ParseBool(os.Getenv("GRYPE_DB_VALIDATE_AGE")); err == nil && !v {
+		return false
+	}
+	maxAge := defaultMaxDBAge
+	if d, err := time.ParseDuration(os.Getenv("GRYPE_DB_MAX_ALLOWED_BUILT_AGE")); err == nil {
+		maxAge = d
+	}
+	return now.Sub(built) > maxAge
+}
+
+// grypeDBStatus runs "grype db status", which hashes the whole DB.
+func (s *Scanner) grypeDBStatus(ctx context.Context, dbDir string) (dbStatus, error) {
 	cmd := exec.CommandContext(ctx, s.bin, "db", "status", "-o", "json")
 	cmd.Env = grypeEnv(dbDir)
 	out, err := cmd.Output()
@@ -97,8 +205,8 @@ func (s *Scanner) UpdateDB(ctx context.Context, maxAge time.Duration) (bool, err
 		s.event(ctx, "error", "", "grype DB update failed: "+trim(err.Error(), 1000))
 		return false, err
 	}
-	s.refreshDBStatus(ctx)
-	if built != "" {
+	if built != "" { // otherwise the live DB is unchanged
+		s.refreshDBStatus(ctx)
 		s.event(ctx, "info", "", "grype vulnerability DB updated (built "+built+")")
 	}
 	return built != "", nil
