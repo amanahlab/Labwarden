@@ -23,6 +23,8 @@ const (
 
 	loginBudget       = 30 // failed logins from all clients together per window
 	loginBudgetWindow = 10 * time.Minute
+
+	insecureCookieWarnEvery = 10 * time.Minute
 )
 
 func (s *Server) authEnabled() bool { return s.cfg.AdminPassword != "" }
@@ -48,8 +50,25 @@ func (s *Server) sessionCookieName(r *http.Request) string {
 // secureCookie: an https LABWARDEN_PUBLIC_URL only counts for requests to its
 // host, so the dashboard still works when opened by plain-HTTP LAN address.
 func (s *Server) secureCookie(r *http.Request) bool {
-	return s.cfg.CookieSecure || s.viaHTTPS(r) ||
-		s.public != nil && s.public.Scheme == "https" && strings.EqualFold(r.Host, s.public.Host)
+	return s.cfg.CookieSecure || s.viaHTTPS(r) || s.publicHTTPSHost(r)
+}
+
+// publicHTTPSHost: r is for the host of an https LABWARDEN_PUBLIC_URL.
+func (s *Server) publicHTTPSHost(r *http.Request) bool {
+	return s.public != nil && s.public.Scheme == "https" && strings.EqualFold(r.Host, s.public.Host)
+}
+
+// warnSecureCookieOverHTTP logs, at most once every insecureCookieWarnEvery,
+// a login whose cookie is Secure only because of LABWARDEN_COOKIE_SECURE while
+// the request came over plain http: a browser on an http page drops such a
+// cookie, and the dashboard shows the sign-in page again. A TLS proxy that is
+// not in LABWARDEN_TRUSTED_PROXIES looks the same, hence "may".
+func (s *Server) warnSecureCookieOverHTTP(r *http.Request) {
+	if !s.cfg.CookieSecure || s.viaHTTPS(r) || s.publicHTTPSHost(r) || !s.cookieWarn.allow("") {
+		return
+	}
+	s.log.Warn("LABWARDEN_COOKIE_SECURE is on but this login came over plain http: the browser may drop the session cookie and show the sign-in page again. Open the dashboard over https, list the TLS proxy in LABWARDEN_TRUSTED_PROXIES, or unset LABWARDEN_COOKIE_SECURE",
+		"host", r.Host)
 }
 
 // setSessionCookie sets the session cookie, or deletes it when id is empty.
@@ -133,6 +152,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, id)
+	s.warnSecureCookieOverHTTP(r)
 	s.event(r, "info", "auth", "", "", "admin login from "+ip)
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "auth_enabled": true})
 }
