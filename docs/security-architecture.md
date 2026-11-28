@@ -32,7 +32,7 @@ There are three kinds of secret, each with a narrow job:
 
 **Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Logs**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
 
-**Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses.
+**Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses. If a listed proxy sends an entry that is not an IP address, LabWarden uses the proxy's own address and logs a warning naming the proxy, at most once an hour per proxy.
 
 **Sessions live on the server and can be ended.** Signing in creates a session that the server tracks. It ends:
 - when you sign out

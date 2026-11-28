@@ -2,8 +2,10 @@ package api
 
 import (
 	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -34,7 +36,8 @@ func TestClientIP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{cfg: Config{TrustedProxies: proxies}}
+	var logs bytes.Buffer
+	s := &Server{cfg: Config{TrustedProxies: proxies}, log: slog.New(slog.NewTextHandler(&logs, nil))}
 	cases := []struct {
 		name, peer string
 		xff        []string
@@ -60,6 +63,20 @@ func TestClientIP(t *testing.T) {
 		if got := s.clientIP(r); got != c.want {
 			t.Errorf("%s: clientIP = %s, want %s", c.name, got, c.want)
 		}
+	}
+
+	// The malformed hop was logged once, naming the proxy but not the
+	// header, and repeating it within the hour logs nothing more (#13).
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "10.0.0.2:4000"
+	r.Header.Add("X-Forwarded-For", "1.2.3.4, not-an-ip")
+	s.clientIP(r)
+	out := logs.String()
+	if n := strings.Count(out, "level=WARN"); n != 1 || strings.Count(out, "\n") != 1 {
+		t.Fatalf("logs = %q; want exactly one warning", out)
+	}
+	if !strings.Contains(out, "proxy=10.0.0.2") || strings.Contains(out, "not-an-ip") || strings.Contains(out, "1.2.3.4") {
+		t.Errorf("warning = %q; want the proxy address and nothing from the header", out)
 	}
 }
 
