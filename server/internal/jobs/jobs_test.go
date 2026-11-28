@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,12 +17,12 @@ import (
 	"github.com/amanahlab/labwarden/server/internal/store"
 )
 
-// fakeGrype has a current DB and answers every scan with the fixture report.
+// fakeGrype has a current DB (see writeFakeDB) and answers every scan with the
+// fixture report.
 const fakeGrype = `#!/bin/sh
 case "$1" in
 version) echo '{"version":"0.0.0-fake"}' ;;
 db) case "$2" in
-  status) echo '{"schemaVersion":"v6","built":"2026-01-01T00:00:00Z","valid":true}' ;;
   check) echo '{"updateAvailable":false}' ;;
   esac ;;
 *) cat "$FAKE_REPORT" ;;
@@ -33,9 +34,37 @@ const fakeSyft = `#!/bin/sh
 echo '{"artifacts":[],"source":{"type":"image"}}'
 `
 
+// writeFakeDB writes a current grype DB: the metadata the scanner reads
+// (db_metadata and import.json, as grype lays them out) and nothing else.
+func writeFakeDB(t *testing.T, cacheDir string) {
+	t.Helper()
+	dir := filepath.Join(cacheDir, "6")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "vulnerability.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	built := time.Now().Add(-time.Hour).UTC().Format("2006-01-02 15:04:05-07:00")
+	for _, q := range []string{
+		"CREATE TABLE `db_metadata` (`build_timestamp` datetime NOT NULL,`model` integer NOT NULL,`revision` integer NOT NULL,`addition` integer NOT NULL)",
+		"INSERT INTO db_metadata VALUES ('" + built + "', 6, 1, 10)",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "import.json"), []byte(`{"digest":"xxh64:0123456789abcdef"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func setup(t *testing.T, withDB bool, opts ...func(*Config)) (*Queue, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
+	writeFakeDB(t, filepath.Join(dir, "db"))
 	bin := filepath.Join(dir, "grype")
 	if !withDB {
 		bin = filepath.Join(dir, "missing-grype")

@@ -56,6 +56,7 @@ type Server struct {
 	// agentLimiter and agentEvents handle bad agent tokens.
 	agentLimiter *loginLimiter
 	agentEvents  *eventGate
+	cookieWarn   *eventGate // see warnSecureCookieOverHTTP
 	pwFP         string   // see passwordFingerprint
 	public       *url.URL // cfg.PublicURL, nil when unset or unusable
 	// hopWarned maps a trusted proxy (netip.Addr) to when it was last
@@ -70,6 +71,7 @@ func New(cfg Config, st *store.Store, sc *scanner.Scanner, q *jobs.Queue, nt *no
 	s := &Server{cfg: cfg, st: st, scan: sc, jobs: q, notify: nt, log: log, webFS: webFS, agents: loadAgentFiles(agentFS, log),
 		limiter: newLoginLimiter(), budget: newFailBudget(loginBudget, loginBudgetWindow),
 		agentLimiter: newLoginLimiter(), agentEvents: newEventGate(rejectedAgentEvery),
+		cookieWarn: newEventGate(insecureCookieWarnEvery),
 		pwFP: passwordFingerprint(cfg.SessionKey, cfg.AdminPassword)}
 	if u, err := url.Parse(strings.TrimSpace(cfg.PublicURL)); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		s.public = u
@@ -268,6 +270,8 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, http.StatusNotFound, "not found")
 	case errors.Is(err, store.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrConflict):
+		writeErr(w, http.StatusConflict, strings.TrimPrefix(err.Error(), "conflict: "))
 	default:
 		s.log.Error("request failed", "path", r.URL.Path, "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")

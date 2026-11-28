@@ -324,17 +324,34 @@ save_image() { # save_image <image-id> <file>
 	fi
 }
 
-export_container() { # export_container <container-id> <dir>: unpack its filesystem
+# export_container <container-id> <dir>: unpack its filesystem. Fails when the
+# export or tar fails (sh has no pipefail, so the export goes to a file first,
+# removed right after unpacking); why is in $WORK/export.err.
+export_container() {
 	mkdir -p "$2"
+	: >"$WORK/export.err"
 	if command -v jq >/dev/null 2>&1; then
-		docker_api "/containers/$1/export" | tar -xof - -C "$2" 2>/dev/null
+		docker_api "/containers/$1/export" -o "$WORK/export.tar" 2>"$WORK/export.err"
 	else
-		docker export "$1" </dev/null | tar -xof - -C "$2" 2>/dev/null
+		docker export -o "$WORK/export.tar" "$1" </dev/null 2>"$WORK/export.err"
+	fi || {
+		rm -f "$WORK/export.tar"
+		return 1
+	}
+	tar -xof "$WORK/export.tar" -C "$2" 2>"$WORK/tar.err"
+	_rc=$?
+	rm -f "$WORK/export.tar"
+	if [ "$_rc" -ne 0 ]; then
+		{ printf 'tar exit %s: ' "$_rc" && tail -n 3 "$WORK/tar.err"; } >"$WORK/export.err"
+		return 1
 	fi
 	# Busybox tar keeps setuid bits even with --no-same-permissions; nobody
 	# needs them in a tree that is only cataloged.
 	find "$2" -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} + 2>/dev/null
-	[ -d "$2/etc" ] || [ -d "$2/usr" ]
+	[ -d "$2/etc" ] || [ -d "$2/usr" ] || {
+		echo "no etc or usr in the export" >"$WORK/export.err"
+		return 1
+	}
 }
 
 # scan_image <image-id> <container-id> <name>. In order of preference:
@@ -357,7 +374,8 @@ scan_image() {
 	rm -f "$WORK/image.tar"
 	log info "image of $3 was removed while its container runs; scanning the container filesystem"
 	if ! export_container "$2" "$WORK/rootfs"; then
-		event error "could not export container ${2%"${2#????????????}"} ($3)"
+		_why=$(printable "$WORK/export.err")
+		event error "could not export container ${2%"${2#????????????}"} ($3)${_why:+: $_why}"
 		rm -rf "$WORK/rootfs"
 		return 1
 	fi

@@ -134,7 +134,7 @@ func (s *Store) RevokeToken(ctx context.Context, id int64) error {
 
 // Enroll trades a valid enrollment token for a credential bound to host. A
 // host can hold one active credential at a time, and centrally scanned hosts
-// cannot be enrolled.
+// (a central host row or a central target's host name) cannot be enrolled.
 func (s *Store) Enroll(ctx context.Context, token, host, ip string) (string, error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
@@ -160,8 +160,12 @@ func (s *Store) Enroll(ctx context.Context, token, host, ip string) (string, err
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	if kind == "central" {
-		return "", fmt.Errorf("%w: %s is scanned centrally", ErrConflict, host)
+	var target int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM central_targets WHERE host_name=?)`, host).Scan(&target); err != nil {
+		return "", err
+	}
+	if kind == "central" || target != 0 {
+		return "", fmt.Errorf("%w: %s is the host name of a central scan; enroll the agent under another name", ErrConflict, host)
 	}
 	var active int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_credentials WHERE host=? AND revoked_at IS NULL`, host).Scan(&active); err != nil {

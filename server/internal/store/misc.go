@@ -143,12 +143,30 @@ func (s *Store) CreateCentralTarget(ctx context.Context, c CentralTarget) (*Cent
 		c.IntervalMin = 1440
 	}
 	c.CreatedAt = now()
-	err := s.w.QueryRowContext(ctx, `INSERT INTO central_targets(ref, host_name, grp, interval_min, enabled, created_at)
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// A central scan writes to the host row of its host name; an agent host
+	// of that name would see its kind flip and its targets retired.
+	var agentHost int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials WHERE host=? AND revoked_at IS NULL)
+		OR EXISTS(SELECT 1 FROM hosts WHERE name=? AND kind<>'central')`, c.HostName, c.HostName).Scan(&agentHost); err != nil {
+		return nil, err
+	}
+	if agentHost != 0 {
+		return nil, fmt.Errorf("%w: %s is an agent host; choose another host name for the central scan", ErrConflict, c.HostName)
+	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO central_targets(ref, host_name, grp, interval_min, enabled, created_at)
 		VALUES (?,?,?,?,1,?) RETURNING id`, c.Ref, c.HostName, c.Group, c.IntervalMin, c.CreatedAt).Scan(&c.ID)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return nil, fmt.Errorf("%w: %s is already a target", ErrInvalid, c.Ref)
 		}
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	c.Enabled = true

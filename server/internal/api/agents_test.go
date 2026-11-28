@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/amanahlab/labwarden/agent"
@@ -250,5 +251,32 @@ func TestAgentScriptVersion(t *testing.T) {
 		if got := agentScriptVersion([]byte(tc.script)); got != tc.want {
 			t.Errorf("%s: agentScriptVersion = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A central target cannot take an enrolled host's name, and an agent cannot
+// enroll under a central target's host name (#9).
+func TestCentralTargetAndAgentHostNamesClash(t *testing.T) {
+	ts, st := newTestServer(t)
+	enroll(t, st, "vm-1")
+	c := login(t, ts, testPassword)
+	resp, err := c.Post(ts.URL+"/api/v1/central-targets", "application/json",
+		bytes.NewReader([]byte(`{"ref":"alpine:3.20","host_name":"vm-1"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if msg, _ := out["error"].(string); resp.StatusCode != http.StatusConflict || !strings.Contains(msg, "vm-1 is an agent host") {
+		t.Fatalf("central target named after an enrolled host: status %d, body %v; want 409", resp.StatusCode, out)
+	}
+
+	if _, err := st.CreateCentralTarget(context.Background(), store.CentralTarget{Ref: "alpine:3.20", HostName: "registry"}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := postAgent(t, ts, testToken, "/api/v1/ingest/enroll", `{"host":"registry"}`)
+	if msg, _ := body["error"].(string); code != http.StatusConflict || !strings.Contains(msg, "central scan") {
+		t.Fatalf("enroll under a central target's name: status %d, body %v; want 409", code, body)
 	}
 }

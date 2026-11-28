@@ -103,18 +103,18 @@ func tlsConfig(r *certReloader) *tls.Config {
 // healthcheck probes /healthz on the local listener, over TLS when it is on,
 // for the image's HEALTHCHECK. It returns the process exit code.
 func healthcheck() int {
-	_, port, err := net.SplitHostPort(env("LABWARDEN_ADDR", ":8080"))
+	addr, err := probeAddr(env("LABWARDEN_ADDR", ":8080"))
 	if err != nil {
 		return 1
 	}
 	scheme, client := "http", &http.Client{Timeout: 4 * time.Second}
 	if os.Getenv("LABWARDEN_TLS_CERT") != "" {
-		// Loopback to this very process: the name on the certificate is not
-		// 127.0.0.1, and there is nothing in between to verify against.
+		// A probe of this very process: the name on the certificate need not
+		// be the probed address, and there is nothing in between to verify.
 		scheme = "https"
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec
 	}
-	resp, err := client.Get(scheme + "://" + net.JoinHostPort("127.0.0.1", port) + "/healthz")
+	resp, err := client.Get(scheme + "://" + addr + "/healthz")
 	if err != nil {
 		return 1
 	}
@@ -123,4 +123,22 @@ func healthcheck() int {
 		return 1
 	}
 	return 0
+}
+
+// probeAddr is the address the healthcheck dials for the listen address addr
+// (LABWARDEN_ADDR). A wildcard host (empty, 0.0.0.0 or ::) is probed on
+// 127.0.0.1: the server listens on network "tcp", for which Go makes a ::
+// listener dual-stack, so it accepts IPv4 too, also where IPv6 is off and ::1
+// does not exist. Any other host, such as ::1 or a LAN address, is probed as
+// given. An address without a port, such as "8080", is an error, as it is for
+// the server's own listener, which then does not start.
+func probeAddr(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
 }

@@ -65,7 +65,7 @@ There are three kinds of secret, each with a narrow job:
 
 What this protects against:
 - **One host cannot speak for another.** If a credential is used to report as a different host, the dashboard refuses (403) and records a warning. A stolen credential can only feed false data for its own host.
-- **A host cannot be enrolled twice.** If someone tries to enroll a name that already has a credential, they get an error until you click **Reset agent credential** on that host's page.
+- **A host cannot be enrolled twice.** If someone tries to enroll a name that already has a credential, they get an error until you click **Reset credential** on that host's page.
 - **Credentials are stored hashed.** The dashboard keeps only a hash of each token and credential, so a copy of its database does not hand out working secrets.
 - **Revocation sticks.** A revoked enrollment token stays revoked after a restart, including the bootstrap token from `LABWARDEN_INGEST_TOKEN`. Deleting a host also revokes its credential.
 - **Bad credentials are throttled.** An address that keeps presenting bad credentials or enrollment tokens is locked out for a while, and these failures are logged without filling the event log. The lockout only refuses bad credentials: a valid one still gets through, so one misconfigured agent cannot lock out the other hosts behind the same NAT address or proxy. Enrollment is different: a locked-out address cannot enroll at all until the lockout runs out, because an enrollment token may be your own bootstrap token and easier to guess than a credential.
@@ -159,15 +159,12 @@ The dashboard runs as an unprivileged user (uid 10001).
 4. Install agents with the download, check, run snippet from Settings.
 5. Use the socket proxy for Docker agents.
 6. Give registry credentials read access only.
-7. If a host is compromised or retired, delete it or click **Reset agent credential**, and revoke the token that enrolled it.
+7. If a host is compromised or retired, delete it or click **Reset credential**, and revoke the token that enrolled it.
 8. Look at **Logs** now and then for refused logins and rejected agent requests.
 
 ## Known limitations
 
 LabWarden is built for a home lab or a small trusted network. These are known gaps that are tracked in the open:
-- A central scan can be given the name of an enrolled host ([#9](https://github.com/amanahlab/Labwarden/issues/9)).
-- The container health check assumes the dashboard listens on all addresses ([#10](https://github.com/amanahlab/Labwarden/issues/10)).
-- `LABWARDEN_COOKIE_SECURE=true` over plain http makes sign-in loop without an error ([#11](https://github.com/amanahlab/Labwarden/issues/11)).
 - The systemd sandbox has not yet been checked on a real VM ([#14](https://github.com/amanahlab/Labwarden/issues/14)). The automated tests use cron.
 
 ## Upgrading from an earlier version
