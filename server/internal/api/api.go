@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -153,10 +154,12 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 // agentFiles are the scripts handed to hosts. install.sh carries the SHA-256
 // of the agent script and checks the download against it; installSum lets an
-// admin check install.sh itself before running it as root.
+// admin check install.sh itself before running it as root. version is the
+// agent script's AGENT_VERSION, so the UI can mark hosts on an older agent.
 type agentFiles struct {
 	install, agent []byte
 	installSum     string
+	version        string
 }
 
 const agentSumPlaceholder = "@AGENT_SHA256@"
@@ -171,7 +174,23 @@ func loadAgentFiles(fsys fs.FS, log *slog.Logger) agentFiles {
 	agentSum := sha256.Sum256(agent)
 	install = bytes.ReplaceAll(install, []byte(agentSumPlaceholder), []byte(hex.EncodeToString(agentSum[:])))
 	installSum := sha256.Sum256(install)
-	return agentFiles{install: install, agent: agent, installSum: hex.EncodeToString(installSum[:])}
+	version := agentScriptVersion(agent)
+	if version == "" {
+		log.Warn("agent script has no AGENT_VERSION line")
+	}
+	return agentFiles{install: install, agent: agent, installSum: hex.EncodeToString(installSum[:]), version: version}
+}
+
+var agentVersionLine = regexp.MustCompile(`(?m)^AGENT_VERSION="([^"\n]+)"`)
+
+// agentScriptVersion returns the value of the script's AGENT_VERSION="x.y.z"
+// line, or "" when there is none.
+func agentScriptVersion(script []byte) string {
+	m := agentVersionLine.FindSubmatch(script)
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
 }
 
 func (s *Server) agentFile(name string) http.HandlerFunc {
