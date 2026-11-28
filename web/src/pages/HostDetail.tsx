@@ -31,6 +31,8 @@ import { DataTable, ErrorBox, FilterBar, Header, HostStatusBadge, Pager, Panel, 
 import { ClearFilters, KevToggle, SeverityChips } from "@/components/filters"
 import { FindingTable } from "@/pages/Vulnerabilities"
 import { KindTag } from "@/components/KindTag"
+import { AgentOutdatedBadge } from "@/components/AgentOutdated"
+import { agentOutdated, agentUpdateHint, useCurrentAgentVersion } from "@/lib/agentVersion"
 import { FIX_OPTIONS, STATUS_OPTIONS } from "@/lib/options"
 import { EventTable, ScanTable } from "@/components/tables"
 import { SeverityDonut } from "@/components/charts"
@@ -49,11 +51,13 @@ export function HostDetailPage() {
   const ps = useParamsState(DEFAULTS)
   const tab = ps.get("tab")
   const q = useQuery({ queryKey: ["host", id], queryFn: () => api.get<HostResponse>(`/hosts/${id}`) })
+  const agentVersion = useCurrentAgentVersion()
 
   if (q.error) return <ErrorBox error={q.error} />
   if (!q.data) return <Skeleton h="96" rounded="lg" />
   const { host: h, targets } = q.data
   const active = targets.filter((t) => !t.retired_at)
+  const outdated = agentOutdated(h.agent_version, agentVersion)
 
   return (
     <>
@@ -102,7 +106,19 @@ export function HostDetailPage() {
           <DataList.Root orientation="horizontal" size="sm">
             <DataList.Item>
               <DataList.ItemLabel>Agent</DataList.ItemLabel>
-              <DataList.ItemValue>{h.agent_version || "—"}</DataList.ItemValue>
+              <DataList.ItemValue>
+                <Stack gap="1">
+                  <HStack gap="2" wrap="wrap">
+                    <Text>{h.agent_version || "—"}</Text>
+                    <AgentOutdatedBadge version={h.agent_version} kind={h.kind} current={agentVersion} />
+                  </HStack>
+                  {outdated && (
+                    <Text textStyle="xs" color="fg.muted">
+                      {agentUpdateHint(h.kind)}
+                    </Text>
+                  )}
+                </Stack>
+              </DataList.ItemValue>
             </DataList.Item>
             <DataList.Item>
               <DataList.ItemLabel>Schedule</DataList.ItemLabel>

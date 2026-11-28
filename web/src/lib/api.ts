@@ -280,6 +280,7 @@ export interface SystemInfo {
   auth_enabled: boolean
   max_report_mb: number
   install_sha256: string
+  agent_version: string // AGENT_VERSION of the agent script this server hands out
   notify: { enabled: boolean; format: string; min_severity: string; kev: boolean }
   scanner: {
     available: boolean

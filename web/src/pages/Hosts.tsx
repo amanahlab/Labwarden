@@ -26,6 +26,8 @@ import {
 import { ClearFilters } from "@/components/filters"
 import { Tooltip } from "@/components/ui/tooltip"
 import { KindChip, KindTag } from "@/components/KindTag"
+import { AgentOutdatedBadge } from "@/components/AgentOutdated"
+import { useCurrentAgentVersion } from "@/lib/agentVersion"
 import { KIND_LABEL } from "@/lib/options"
 
 const DEFAULTS = { view: "list", sort: "score", order: "desc", size: "25" }
@@ -100,6 +102,7 @@ type PS = ReturnType<typeof useParamsState>
 
 function HostTable({ ps, hosts, loading, compact }: { ps: PS; hosts?: HostRow[]; loading?: boolean; compact?: boolean }) {
   const sh = { sort: ps.sort, order: ps.order, onSort: ps.toggleSort }
+  const agentVersion = useCurrentAgentVersion()
   return (
     <DataTable minW="5xl" size="md">
       <Table.Header>
@@ -143,7 +146,10 @@ function HostTable({ ps, hosts, loading, compact }: { ps: PS; hosts?: HostRow[];
               </Table.Cell>
             )}
             <Table.Cell>
-              <HostStatusBadge status={h.status} />
+              <HStack gap="2" wrap="wrap">
+                <HostStatusBadge status={h.status} />
+                <AgentOutdatedBadge version={h.agent_version} kind={h.kind} current={agentVersion} />
+              </HStack>
             </Table.Cell>
             <Table.Cell>
               <SeverityCounts counts={h} />

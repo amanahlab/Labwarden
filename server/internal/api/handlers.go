@@ -386,6 +386,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		"max_report_mb":  s.cfg.MaxReportMB,
 		"notify":         s.notify.Status(),
 		"install_sha256": s.agents.installSum,
+		"agent_version":  s.agents.version,
 	})
 }
 

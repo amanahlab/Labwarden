@@ -207,4 +207,21 @@ func TestInstallerCarriesAgentChecksum(t *testing.T) {
 	if files.installSum != hex.EncodeToString(isum[:]) {
 		t.Fatalf("installSum = %q, want the SHA-256 of the served install.sh", files.installSum)
 	}
+	if files.version == "" {
+		t.Fatal("embedded agent script reports no AGENT_VERSION")
+	}
+}
+
+func TestAgentScriptVersion(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"release-please line", "#!/bin/sh\nset -eu\nAGENT_VERSION=\"0.4.0\" # x-release-please-version\n", "0.4.0"},
+		{"plain line", "AGENT_VERSION=\"3.2.0\"\n", "3.2.0"},
+		{"missing", "#!/bin/sh\necho \"agent $AGENT_VERSION\"\n", ""},
+		{"not at line start", "echo AGENT_VERSION=\"9.9.9\"\n", ""},
+		{"empty value", "AGENT_VERSION=\"\"\n", ""},
+	} {
+		if got := agentScriptVersion([]byte(tc.script)); got != tc.want {
+			t.Errorf("%s: agentScriptVersion = %q, want %q", tc.name, got, tc.want)
+		}
+	}
 }
