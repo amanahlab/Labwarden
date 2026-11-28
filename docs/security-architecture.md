@@ -32,7 +32,7 @@ There are three kinds of secret, each with a narrow job:
 
 **Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Logs**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
 
-**Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses.
+**Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses. If a listed proxy sends an entry that is not an IP address, LabWarden uses the proxy's own address and logs a warning naming the proxy, at most once an hour per proxy.
 
 **Sessions live on the server and can be ended.** Signing in creates a session that the server tracks. It ends:
 - when you sign out
@@ -68,7 +68,7 @@ What this protects against:
 - **A host cannot be enrolled twice.** If someone tries to enroll a name that already has a credential, they get an error until you click **Reset credential** on that host's page.
 - **Credentials are stored hashed.** The dashboard keeps only a hash of each token and credential, so a copy of its database does not hand out working secrets.
 - **Revocation sticks.** A revoked enrollment token stays revoked after a restart, including the bootstrap token from `LABWARDEN_INGEST_TOKEN`. Deleting a host also revokes its credential.
-- **Bad credentials are throttled.** An address that keeps presenting bad credentials is locked out for a while, and these failures are logged without filling the event log.
+- **Bad credentials are throttled.** An address that keeps presenting bad credentials or enrollment tokens is locked out for a while, and these failures are logged without filling the event log. The lockout only refuses bad credentials: a valid one still gets through, so one misconfigured agent cannot lock out the other hosts behind the same NAT address or proxy. Enrollment is different: a locked-out address cannot enroll at all until the lockout runs out, because an enrollment token may be your own bootstrap token and easier to guess than a credential.
 
 On the host, the agent keeps its credential in `/var/lib/labwarden/credential`, readable by root only. The credential is tied to the host name, so if you rename the machine, the agent enrolls again instead of reusing it.
 
@@ -165,7 +165,6 @@ The dashboard runs as an unprivileged user (uid 10001).
 ## Known limitations
 
 LabWarden is built for a home lab or a small trusted network. These are known gaps that are tracked in the open:
-- Hosts behind one NAT address share a lockout for bad credentials ([#8](https://github.com/amanahlab/Labwarden/issues/8)).
 - The systemd sandbox has not yet been checked on a real VM ([#14](https://github.com/amanahlab/Labwarden/issues/14)). The automated tests use cron.
 
 ## Upgrading from an earlier version

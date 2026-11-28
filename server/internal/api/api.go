@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -58,6 +59,9 @@ type Server struct {
 	cookieWarn   *eventGate // see warnSecureCookieOverHTTP
 	pwFP         string   // see passwordFingerprint
 	public       *url.URL // cfg.PublicURL, nil when unset or unusable
+	// hopWarned maps a trusted proxy (netip.Addr) to when it was last
+	// warned about for a malformed X-Forwarded-For hop (time.Time).
+	hopWarned sync.Map
 }
 
 func New(cfg Config, st *store.Store, sc *scanner.Scanner, q *jobs.Queue, nt *notify.Notifier, log *slog.Logger, webFS, agentFS fs.FS) *Server {

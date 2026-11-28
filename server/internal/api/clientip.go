@@ -6,7 +6,11 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 )
+
+// malformedHopEvery bounds the malformed X-Forwarded-For warnings per proxy.
+const malformedHopEvery = time.Hour
 
 // ParseTrustedProxies reads LABWARDEN_TRUSTED_PROXIES: IP addresses or CIDR
 // ranges, separated by commas or spaces.
@@ -69,7 +73,11 @@ func (s *Server) clientIP(r *http.Request) string {
 	for i := len(hops) - 1; i >= 0; i-- {
 		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
 		if err != nil {
-			break // a malformed hop: stop at the last address we could trust
+			// A malformed hop: stop at the last address we could trust.
+			// Name the peer, not an address taken from the header, so the
+			// header cannot pick the key or the logged value.
+			s.warnMalformedHop(peer)
+			break
 		}
 		client = a.Unmap()
 		if !s.trustedProxy(client) {
@@ -77,6 +85,22 @@ func (s *Server) clientIP(r *http.Request) string {
 		}
 	}
 	return client.String()
+}
+
+// warnMalformedHop tells the operator, at most once per proxy every
+// malformedHopEvery, that a trusted proxy sent an X-Forwarded-For hop that is
+// not an IP address, so its clients all share the proxy's address (and its
+// lockouts). The header is not logged: part of it was written by the client.
+func (s *Server) warnMalformedHop(proxy netip.Addr) {
+	now := time.Now()
+	if v, loaded := s.hopWarned.LoadOrStore(proxy, now); loaded {
+		last := v.(time.Time)
+		if now.Sub(last) < malformedHopEvery || !s.hopWarned.CompareAndSwap(proxy, last, now) {
+			return
+		}
+	}
+	s.log.Warn("trusted proxy sent an X-Forwarded-For hop that is not an IP address; using the proxy's address as the client address",
+		"proxy", proxy.String())
 }
 
 // viaHTTPS reports whether the client reached us over TLS, directly or

@@ -133,6 +133,33 @@ func TestBadAgentTokensAreLimited(t *testing.T) {
 	}
 }
 
+// A valid credential gets through while its address is locked out, so a
+// client sending bad tokens cannot lock out the other agents behind the same
+// NAT address (#8). Enrollment stays locked: an enrollment token may be a
+// guessable bootstrap token. Successes do not lift the lockout.
+func TestValidAgentTokensPassLockout(t *testing.T) {
+	ts, st := newTestServer(t)
+	good := enroll(t, st, "good")
+	for range 5 {
+		postAgent(t, ts, "vxa_guess_00000000000000000", "/api/v1/ingest/run", `{"host":"good","run_id":"r0","status":"started"}`)
+	}
+	if code, _ := postAgent(t, ts, "vxa_guess_00000000000000000", "/api/v1/ingest/run", `{"host":"good","run_id":"r0","status":"started"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("bad credential after five failures: status %d, want 429", code)
+	}
+	if code, _ := postAgent(t, ts, good, "/api/v1/ingest/run", `{"host":"good","run_id":"r1","status":"started"}`); code != http.StatusAccepted {
+		t.Fatalf("valid credential while locked out: status %d, want 202", code)
+	}
+	if code, _ := postAgent(t, ts, testToken, "/api/v1/ingest/enroll", `{"host":"new"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("valid enrollment token while locked out: status %d, want 429", code)
+	}
+	if code, _ := postAgent(t, ts, "vxa_guess_00000000000000000", "/api/v1/ingest/run", `{"host":"good","run_id":"r2","status":"started"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("bad credential after the successes: status %d, want 429", code)
+	}
+	if code, _ := postAgent(t, ts, "vxe_guess_00000000000000000", "/api/v1/ingest/enroll", `{"host":"other"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("bad enrollment token after the successes: status %d, want 429", code)
+	}
+}
+
 func TestResetCredential(t *testing.T) {
 	ts, st := newTestServer(t)
 	cred := enroll(t, st, "h1")
