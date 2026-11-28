@@ -168,7 +168,6 @@ LabWarden is built for a home lab or a small trusted network. These are known ga
 - Hosts behind one NAT address share a lockout for bad credentials ([#8](https://github.com/amanahlab/Labwarden/issues/8)).
 - A central scan can be given the name of an enrolled host ([#9](https://github.com/amanahlab/Labwarden/issues/9)).
 - The container health check assumes the dashboard listens on all addresses ([#10](https://github.com/amanahlab/Labwarden/issues/10)).
-- `LABWARDEN_COOKIE_SECURE=true` over plain http makes sign-in loop without an error ([#11](https://github.com/amanahlab/Labwarden/issues/11)).
 - The systemd sandbox has not yet been checked on a real VM ([#14](https://github.com/amanahlab/Labwarden/issues/14)). The automated tests use cron.
 
 ## Upgrading from an earlier version
