@@ -266,6 +266,8 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, http.StatusNotFound, "not found")
 	case errors.Is(err, store.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrConflict):
+		writeErr(w, http.StatusConflict, strings.TrimPrefix(err.Error(), "conflict: "))
 	default:
 		s.log.Error("request failed", "path", r.URL.Path, "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")

@@ -166,7 +166,6 @@ The dashboard runs as an unprivileged user (uid 10001).
 
 LabWarden is built for a home lab or a small trusted network. These are known gaps that are tracked in the open:
 - Hosts behind one NAT address share a lockout for bad credentials ([#8](https://github.com/amanahlab/Labwarden/issues/8)).
-- A central scan can be given the name of an enrolled host ([#9](https://github.com/amanahlab/Labwarden/issues/9)).
 - The systemd sandbox has not yet been checked on a real VM ([#14](https://github.com/amanahlab/Labwarden/issues/14)). The automated tests use cron.
 
 ## Upgrading from an earlier version

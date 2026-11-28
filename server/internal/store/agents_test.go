@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -111,6 +113,58 @@ func TestCentralHostCannotEnroll(t *testing.T) {
 	}
 }
 
+// A central target cannot take the name of an agent host (#9).
+func TestCentralTargetRefusesAgentHostName(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	_, tok, _ := s.CreateToken(ctx, "lab", 0, 0)
+	if _, err := s.Enroll(ctx, tok, "vm-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20", HostName: "vm-1"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("central target named after an enrolled host: %v, want ErrConflict", err)
+	}
+	// A host row an agent wrote still counts once its credential is reset.
+	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "vm-2", Kind: "docker"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20", HostName: "vm-2"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("central target named after an agent host row: %v, want ErrConflict", err)
+	}
+	// Central host names, including one already scanned centrally, stay usable.
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20"}); err != nil {
+		t.Fatalf("default host name: %v", err)
+	}
+	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "registry", Kind: "central"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "nginx:1.27", HostName: "registry"}); err != nil {
+		t.Fatalf("existing central host: %v", err)
+	}
+	targets, err := s.ListCentralTargets(ctx)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("targets = %+v, %v; want only the two central ones", targets, err)
+	}
+}
+
+// An agent cannot enroll under the host name of a central target, even
+// before its first scan has created the host row (#9).
+func TestEnrollRefusesCentralTargetName(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20", HostName: "registry"}); err != nil {
+		t.Fatal(err)
+	}
+	_, tok, _ := s.CreateToken(ctx, "lab", 0, 1)
+	if _, err := s.Enroll(ctx, tok, "registry", ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("enroll under a central target's name: %v, want ErrConflict", err)
+	}
+	// The refused enrollment did not spend the single-use token.
+	if _, err := s.Enroll(ctx, tok, "vm-1", ""); err != nil {
+		t.Fatalf("enroll another host: %v", err)
+	}
+}
+
 func TestDeleteHostEndsCredential(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
@@ -148,4 +202,71 @@ func TestTokenFromBeforeEnrollmentEnrolls(t *testing.T) {
 	if _, err := s.Enroll(ctx, old, "vm-1", ""); err != nil {
 		t.Fatalf("enroll with an old token: %v", err)
 	}
+}
+
+// Enroll runs in one write transaction on the single writer connection, so
+// racing enrollments cannot both pass the one-credential-per-host check or
+// overspend a token (#12).
+func TestConcurrentEnroll(t *testing.T) {
+	const n = 20
+	ctx := context.Background()
+	race := func(enroll func(i int) error) (ok int, errs []error) {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				err := enroll(i)
+				mu.Lock()
+				defer mu.Unlock()
+				if err == nil {
+					ok++
+				} else {
+					errs = append(errs, err)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		return ok, errs
+	}
+
+	t.Run("same host", func(t *testing.T) {
+		s := openTest(t)
+		_, tok, _ := s.CreateToken(ctx, "lab", 0, 0)
+		ok, errs := race(func(int) error { _, err := s.Enroll(ctx, tok, "vm-1", ""); return err })
+		if ok != 1 {
+			t.Fatalf("%d enrollments of one host succeeded, want 1", ok)
+		}
+		for _, err := range errs {
+			if !errors.Is(err, ErrConflict) {
+				t.Fatalf("losing enrollment: %v, want ErrConflict", err)
+			}
+		}
+		creds, err := s.ListCredentials(ctx)
+		if err != nil || len(creds) != 1 {
+			t.Fatalf("credentials = %+v, %v; want one", creds, err)
+		}
+	})
+
+	t.Run("single-use token", func(t *testing.T) {
+		s := openTest(t)
+		_, tok, _ := s.CreateToken(ctx, "once", 0, 1)
+		ok, errs := race(func(i int) error { _, err := s.Enroll(ctx, tok, fmt.Sprintf("vm-%d", i), ""); return err })
+		if ok != 1 {
+			t.Fatalf("%d enrollments with a single-use token succeeded, want 1", ok)
+		}
+		for _, err := range errs {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("losing enrollment: %v, want ErrUnauthorized", err)
+			}
+		}
+		toks, err := s.ListTokens(ctx)
+		if err != nil || len(toks) != 1 || toks[0].Uses != 1 {
+			t.Fatalf("tokens = %+v, %v; want one token used once", toks, err)
+		}
+	})
 }
