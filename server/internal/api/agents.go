@@ -26,7 +26,14 @@ func bearer(r *http.Request) string {
 	return strings.TrimSpace(tok)
 }
 
-// agentAuthOK refuses clients that keep presenting bad tokens.
+// agentAuthOK refuses clients that keep presenting bad tokens. requireAgent
+// asks it only once a credential has turned out to be bad: a valid credential
+// is let through even while its address is locked out, so one misbehaving
+// client behind a shared address (NAT, or a proxy not listed in
+// LABWARDEN_TRUSTED_PROXIES) cannot lock out every agent behind it. That is
+// safe because a credential is 32 random bytes the server made. enroll asks
+// it first: an enrollment token can be the operator's own bootstrap token,
+// which may be guessable, so a locked-out address cannot try any.
 func (s *Server) agentAuthOK(w http.ResponseWriter, ip string) bool {
 	if wait := s.agentLimiter.blocked(ip); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
@@ -53,16 +60,18 @@ func (s *Server) agentAuthFailed(r *http.Request, ip, why string) {
 func (s *Server) requireAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := s.clientIP(r)
-		if !s.agentAuthOK(w, ip) {
-			return
-		}
 		tok := bearer(r)
 		if tok == "" {
-			writeErr(w, http.StatusUnauthorized, "missing bearer token")
+			if s.agentAuthOK(w, ip) {
+				writeErr(w, http.StatusUnauthorized, "missing bearer token")
+			}
 			return
 		}
 		host, err := s.st.VerifyCredential(r.Context(), tok, ip)
 		if errors.Is(err, store.ErrUnauthorized) {
+			if !s.agentAuthOK(w, ip) {
+				return // locked out: refused, not counted again
+			}
 			s.agentAuthFailed(r, ip, "invalid agent credential")
 			writeErr(w, http.StatusUnauthorized, "invalid agent credential; re-run install.sh to enroll this host")
 			return
@@ -71,7 +80,8 @@ func (s *Server) requireAgent(next http.Handler) http.Handler {
 			s.storeErr(w, r, err)
 			return
 		}
-		s.agentLimiter.reset(ip)
+		// No reset: a success from one host must not wipe the failures of
+		// another client on the same address.
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), agentHostKey{}, host)))
 	})
 }
@@ -112,7 +122,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.storeErr(w, r, err)
 	default:
-		s.agentLimiter.reset(ip)
+		// No reset of the lockout, as in requireAgent.
 		s.event(r, "info", "auth", body.Host, "", "host "+body.Host+" enrolled from "+ip)
 		writeJSON(w, http.StatusCreated, map[string]string{"host": body.Host, "credential": cred})
 	}
