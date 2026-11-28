@@ -65,7 +65,7 @@ There are three kinds of secret, each with a narrow job:
 
 What this protects against:
 - **One host cannot speak for another.** If a credential is used to report as a different host, the dashboard refuses (403) and records a warning. A stolen credential can only feed false data for its own host.
-- **A host cannot be enrolled twice.** If someone tries to enroll a name that already has a credential, they get an error until you click **Reset agent credential** on that host's page.
+- **A host cannot be enrolled twice.** If someone tries to enroll a name that already has a credential, they get an error until you click **Reset credential** on that host's page.
 - **Credentials are stored hashed.** The dashboard keeps only a hash of each token and credential, so a copy of its database does not hand out working secrets.
 - **Revocation sticks.** A revoked enrollment token stays revoked after a restart, including the bootstrap token from `LABWARDEN_INGEST_TOKEN`. Deleting a host also revokes its credential.
 - **Bad credentials are throttled.** An address that keeps presenting bad credentials is locked out for a while, and these failures are logged without filling the event log.
@@ -159,7 +159,7 @@ The dashboard runs as an unprivileged user (uid 10001).
 4. Install agents with the download, check, run snippet from Settings.
 5. Use the socket proxy for Docker agents.
 6. Give registry credentials read access only.
-7. If a host is compromised or retired, delete it or click **Reset agent credential**, and revoke the token that enrolled it.
+7. If a host is compromised or retired, delete it or click **Reset credential**, and revoke the token that enrolled it.
 8. Look at **Logs** now and then for refused logins and rejected agent requests.
 
 ## Known limitations
