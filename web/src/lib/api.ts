@@ -321,6 +321,17 @@ export interface Token {
   revoked_at: string
 }
 
+export interface APIToken {
+  id: number
+  name: string
+  prefix: string
+  created_at: string
+  last_used: string
+  last_ip: string
+  expires_at: string
+  revoked_at: string
+}
+
 export interface AgentCredential {
   id: number
   host: string

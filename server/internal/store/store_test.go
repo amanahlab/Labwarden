@@ -342,8 +342,8 @@ func TestMigrateV7ToV10(t *testing.T) {
 	defer s.Close()
 
 	var ver int
-	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver != 10 {
-		t.Fatalf("schema version = %d (err %v), want 10", ver, err)
+	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver != len(migrations) {
+		t.Fatalf("schema version = %d (err %v), want %d", ver, err, len(migrations))
 	}
 	var legacy int
 	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='triage'`).Scan(&legacy); err != nil || legacy != 0 {
@@ -1276,5 +1276,172 @@ func TestListVulnPackages(t *testing.T) {
 		if strings.Contains(line, "SCAN triage_rules") || strings.Contains(line, "SCAN targets") {
 			t.Fatalf("unintended full scan:\n%s", joined)
 		}
+	}
+}
+
+func TestMigrateV10ToCurrent(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v10.db")
+
+	q := url.Values{}
+	for _, p := range []string{"journal_mode(WAL)", "busy_timeout(10000)", "foreign_keys(1)", "synchronous(NORMAL)"} {
+		q.Add("_pragma", p)
+	}
+	raw, err := sql.Open("sqlite", "file:"+dbPath+"?"+q.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ts := "2026-01-15T12:00:00Z"
+	seeds := []string{
+		`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'vm-1', 'vm', 'lab', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (10, 1, '/', 'filesystem', 100, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (100, 10, 1, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO sessions(id_hash, created_at, expires_at, last_seen, ip, user_agent, pw_fp)
+			VALUES ('abc', '` + ts + `', '2027-01-15T12:00:00Z', '` + ts + `', '10.0.0.1', 'test', 'fp')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
+			VALUES (10, 'deadbeef', 123, '{"Host":"vm-1"}', '` + ts + `')`,
+		`INSERT INTO triage_rules(vuln_id, scope, status, note, created_at, updated_at)
+			VALUES ('CVE-X', 'global', 'ignored', 'seeded', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
+			VALUES (1, 'vm-1', 10, '/', 'new', 'CVE-X', 'High', 'pkg', '1.0', '` + ts + `')`,
+		`INSERT INTO notify_op_state(kind, subject, state, alerted_at) VALUES ('stale', 'vm-1', 'alerted', '` + ts + `')`,
+	}
+	for _, stmt := range seeds {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v\n%s", err, stmt)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("migrate v10 -> current: %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver != len(migrations) {
+		t.Fatalf("schema version = %d (err %v), want %d", ver, err, len(migrations))
+	}
+	for _, tbl := range []string{"sessions", "target_sboms", "triage_rules", "notify_pending", "notify_op_state"} {
+		var n int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tbl).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s count = %d (err %v), want 1: migration lost seeded data", tbl, n, err)
+		}
+	}
+
+	// The new api_tokens table works end to end.
+	tok, plain, err := s.CreateAPIToken(ctx, "migrated", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyAPIToken(ctx, plain, "10.0.0.2"); err != nil {
+		t.Fatalf("verify on migrated db: %v", err)
+	}
+	if list, err := s.ListAPITokens(ctx); err != nil || len(list) != 1 || list[0].ID != tok.ID {
+		t.Fatalf("list on migrated db: %+v %v", list, err)
+	}
+}
+
+func TestAPITokens(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+
+	// Validation.
+	for name, call := range map[string]func() error{
+		"empty name":    func() error { _, _, err := s.CreateAPIToken(ctx, "   ", 0); return err },
+		"overlong name": func() error { _, _, err := s.CreateAPIToken(ctx, strings.Repeat("x", 65), 0); return err },
+		"negative ttl":  func() error { _, _, err := s.CreateAPIToken(ctx, "ok", -time.Hour); return err },
+	} {
+		if err := call(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	if list, err := s.ListAPITokens(ctx); err != nil || list == nil || len(list) != 0 {
+		t.Fatalf("empty list = %#v %v, want non-nil empty", list, err)
+	}
+
+	tok, plain, err := s.CreateAPIToken(ctx, " scraper ", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.Name != "scraper" || !strings.HasPrefix(plain, "vxr_") || len(plain) != 68 || tok.Prefix != plain[:8] || tok.ExpiresAt == "" {
+		t.Fatalf("created token = %+v, plain %d chars", tok, len(plain))
+	}
+
+	got, err := s.VerifyAPIToken(ctx, plain, "10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != tok.ID || got.Name != "scraper" || got.LastUsed == "" || got.LastIP != "10.0.0.1" {
+		t.Fatalf("verify = %+v", got)
+	}
+	if _, err := s.VerifyAPIToken(ctx, "vxr_"+strings.Repeat("0", 64), "10.0.0.1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("unknown token: err = %v, want ErrUnauthorized", err)
+	}
+
+	// last_used is written at most once a minute for the same address.
+	sentinel := stamp(time.Now().UTC().Add(-30 * time.Second))
+	if _, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET last_used=? WHERE id=?`, sentinel, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.VerifyAPIToken(ctx, plain, "10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastUsed != sentinel {
+		t.Fatalf("last_used = %q, want throttled sentinel %q", got.LastUsed, sentinel)
+	}
+	// A different address counts as new use and refreshes it.
+	got, err = s.VerifyAPIToken(ctx, plain, "10.0.0.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastUsed == sentinel || got.LastIP != "10.0.0.2" {
+		t.Fatalf("ip change did not update: %+v", got)
+	}
+
+	// Expired tokens are refused.
+	exp, expPlain, err := s.CreateAPIToken(ctx, "expired", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET expires_at=? WHERE id=?`, "2020-01-01T00:00:00Z", exp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyAPIToken(ctx, expPlain, "10.0.0.1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expired token: err = %v, want ErrUnauthorized", err)
+	}
+
+	// Revocation is sticky and unknown ids are ErrNotFound.
+	if err := s.RevokeAPIToken(ctx, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyAPIToken(ctx, plain, "10.0.0.1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("revoked token: err = %v, want ErrUnauthorized", err)
+	}
+	if err := s.RevokeAPIToken(ctx, 99999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoke unknown: err = %v, want ErrNotFound", err)
+	}
+	list, err := s.ListAPITokens(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list = %+v %v", list, err)
+	}
+	if list[0].RevokedAt == "" || list[1].RevokedAt != "" {
+		t.Fatalf("revoked_at not reflected in list: %+v", list)
 	}
 }

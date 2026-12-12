@@ -56,6 +56,10 @@ type Server struct {
 	// agentLimiter and agentEvents handle bad agent tokens.
 	agentLimiter *loginLimiter
 	agentEvents  *eventGate
+	// tokenLimiter and tokenEvents handle bad api tokens, with the same
+	// NAT-friendly semantics as agentLimiter.
+	tokenLimiter *loginLimiter
+	tokenEvents  *eventGate
 	cookieWarn   *eventGate // see warnSecureCookieOverHTTP
 	pwFP         string     // see passwordFingerprint
 	public       *url.URL   // cfg.PublicURL, nil when unset or unusable
@@ -71,6 +75,7 @@ func New(cfg Config, st *store.Store, sc *scanner.Scanner, q *jobs.Queue, nt *no
 	s := &Server{cfg: cfg, st: st, scan: sc, jobs: q, notify: nt, log: log, webFS: webFS, agents: loadAgentFiles(agentFS, log),
 		limiter: newLoginLimiter(), budget: newFailBudget(loginBudget, loginBudgetWindow),
 		agentLimiter: newLoginLimiter(), agentEvents: newEventGate(rejectedAgentEvery),
+		tokenLimiter: newLoginLimiter(), tokenEvents: newEventGate(rejectedTokenEvery),
 		cookieWarn: newEventGate(insecureCookieWarnEvery),
 		pwFP:       passwordFingerprint(cfg.SessionKey, cfg.AdminPassword)}
 	if u, err := url.Parse(strings.TrimSpace(cfg.PublicURL)); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
@@ -104,40 +109,53 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/ingest/run", s.ingestRun)
 		})
 
-		// UI endpoints: admin session (when a password is configured).
+		// Read-only endpoints: an admin session, or a read-only api token
+		// (vxr_…) in the Authorization header. This is an affirmative
+		// allowlist: a new endpoint lands in the session group below unless
+		// it is deliberately added here.
 		r.Group(func(r chi.Router) {
-			r.Use(s.requireSession)
-			r.Post("/auth/logout-all", s.logoutAll)
+			r.Use(s.requireRead)
 			r.Get("/summary", s.summary)
 			r.Get("/trends", s.trends)
 			r.Get("/vulnerabilities", s.listVulns)
 			r.Get("/vulnerabilities/export.csv", s.exportVulns)
 			r.Get("/vulnerabilities/{id}", s.getVuln)
-			r.Put("/vulnerabilities/{id}/triage", s.setTriage)
 			r.Get("/triage", s.listTriage)
-			r.Post("/triage", s.bulkTriage)
-			r.Delete("/triage/{id}", s.deleteTriage)
 			r.Get("/findings", s.listFindings)
 			r.Get("/findings/by-host", s.listVulnHosts)
 			r.Get("/findings/by-location", s.listVulnLocations)
 			r.Get("/findings/by-package", s.listVulnPackages)
 			r.Get("/hosts", s.listHosts)
 			r.Get("/hosts/{id}", s.getHost)
-			r.Patch("/hosts/{id}", s.updateHost)
-			r.Delete("/hosts/{id}", s.deleteHost)
-			r.Delete("/hosts/{id}/credential", s.resetCredential)
 			r.Get("/images", s.listImages)
 			r.Get("/images/registries", s.listImageRegistries)
-			r.Post("/images/check", s.checkImages)
 			r.Get("/images/hosts", s.listImageHosts)
 			r.Get("/groups", s.listGroups)
 			r.Get("/scans", s.listScans)
 			r.Get("/scans/{id}/diff", s.scanDiff)
+		})
+
+		// Admin endpoints: an admin session only. Every mutation lives here,
+		// and so do GETs a read-only token must not see: other secrets, the
+		// event log and system status.
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireSession)
+			r.Post("/auth/logout-all", s.logoutAll)
+			r.Put("/vulnerabilities/{id}/triage", s.setTriage)
+			r.Post("/triage", s.bulkTriage)
+			r.Delete("/triage/{id}", s.deleteTriage)
+			r.Patch("/hosts/{id}", s.updateHost)
+			r.Delete("/hosts/{id}", s.deleteHost)
+			r.Delete("/hosts/{id}/credential", s.resetCredential)
+			r.Post("/images/check", s.checkImages)
 			r.Get("/events", s.listEvents)
 			r.Get("/tokens", s.listTokens)
 			r.Post("/tokens", s.createToken)
 			r.Delete("/tokens/{id}", s.revokeToken)
 			r.Get("/agent-credentials", s.listCredentials)
+			r.Get("/api-tokens", s.listAPITokens)
+			r.Post("/api-tokens", s.createAPIToken)
+			r.Delete("/api-tokens/{id}", s.revokeAPIToken)
 			r.Get("/central-targets", s.listCentral)
 			r.Post("/central-targets", s.createCentral)
 			r.Patch("/central-targets/{id}", s.updateCentral)
