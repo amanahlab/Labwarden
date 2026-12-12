@@ -262,6 +262,29 @@ func (s *Server) listVulnPackages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) listPackages(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	out, err := s.st.ListPackages(r.Context(), store.PackageFilter{
+		Q: strings.TrimSpace(q.Get("q")), Name: q.Get("name"), Version: q.Get("version"),
+		PkgType: q.Get("pkg_type"), Group: q.Get("group"), HostID: qInt64(r, "host_id"),
+		TargetID: qInt64(r, "target_id"), Vulnerable: q.Get("vulnerable") == "true",
+	}, pageFrom(r))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) packageEcosystems(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.PackageEcosystems(r.Context())
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out, err := s.st.ListHosts(r.Context(), store.HostFilter{

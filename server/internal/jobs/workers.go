@@ -260,6 +260,7 @@ func (w *matchSBOMWorker) Work(ctx context.Context, job *river.Job[MatchSBOMArgs
 	if err := w.q.st.SetTargetSBOM(ctx, res.TargetID, a.SHA256, a.Size, m); err != nil {
 		return err
 	}
+	w.q.EnqueueIndexPackages(ctx, res.TargetID, a.SHA256)
 	w.q.event(ctx, "info", a.Meta, fmt.Sprintf("matched SBOM for %s: %d findings (%d new, %d fixed)",
 		res.Target, res.Findings, res.New, res.Fixed))
 	return nil

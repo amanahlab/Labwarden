@@ -814,6 +814,79 @@ func bearerRequest(t *testing.T, ts *httptest.Server, method, path, tok, body, c
 	return resp.StatusCode
 }
 
+func TestPackageInventoryAPI(t *testing.T) {
+	ts, st := newTestServer(t)
+	ctx := t.Context()
+	m := store.IngestMeta{Host: "lab-host", Group: "lab", Target: "app-image"}
+	rep := &grype.Report{Matches: []grype.Match{{
+		Artifact:      grype.Artifact{Name: "lib_x", Version: "1.2", Type: "deb"},
+		Vulnerability: grype.Vulnerability{ID: "CVE-A", Severity: "Medium"},
+	}}}
+	res, err := st.IngestReport(ctx, m, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTargetSBOM(ctx, res.TargetID, "current", 10, m); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := st.ReplaceTargetPackages(ctx, res.TargetID, "current", []store.PackageEntry{
+		{Name: "lib_x", Version: "1.2", Type: "deb", Location: "/lib", PURL: "pkg:deb/lib_x@1.2"},
+		{Name: "lib_x", Version: "2.0", Type: "rpm"},
+		{Name: "app"},
+	})
+	if err != nil || !ok {
+		t.Fatalf("replace = %v, %v", ok, err)
+	}
+	m.Target = "pending"
+	pending, err := st.IngestReport(ctx, m, &grype.Report{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTargetSBOM(ctx, pending.TargetID, "new", 10, m); err != nil {
+		t.Fatal(err)
+	}
+	client := login(t, ts, testPassword)
+	_, token, err := st.CreateAPIToken(ctx, "inventory", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := ts.URL + "/api/v1/packages"
+	for _, path := range []string{"/packages", "/packages/ecosystems"} {
+		if code := getJSON(t, http.DefaultClient, ts.URL+"/api/v1"+path, nil); code != http.StatusUnauthorized {
+			t.Errorf("anonymous GET %s: %d", path, code)
+		}
+		if code := bearerRequest(t, ts, http.MethodGet, path, token, "", ""); code != http.StatusOK {
+			t.Errorf("read-only GET %s: %d", path, code)
+		}
+	}
+	var ecosystems []string
+	if code := getJSON(t, client, base+"/ecosystems", &ecosystems); code != http.StatusOK || strings.Join(ecosystems, ",") != "deb,rpm" {
+		t.Fatalf("ecosystems: %d, %v", code, ecosystems)
+	}
+	query := fmt.Sprintf("?name=lib_x&version=1.2&pkg_type=deb&group=lab&host_id=%d&target_id=%d&vulnerable=true&q=pkg:deb",
+		res.HostID, res.TargetID)
+	var page store.PackageList
+	if code := getJSON(t, client, base+query, &page); code != http.StatusOK || page.Total != 1 || len(page.Items) != 1 ||
+		page.Items[0].PkgType != "deb" || page.Items[0].Vulns != 1 || page.Items[0].Medium != 1 ||
+		page.IndexStatus != (store.PackageIndexStats{Indexed: 1, Pending: 1}) {
+		t.Fatalf("filtered inventory: %d, %+v", code, page)
+	}
+	for query, want := range map[string]int{
+		"name=lib_x": 2, "version=1.2": 1, "pkg_type=rpm": 1, "group=other": 0, "target_id=999": 0,
+		"host_id=999": 0, "vulnerable=true": 1, "q=LAB-HOST": 3, "q=app-image": 3, "q=_": 2, "q=1.2": 1,
+	} {
+		var got store.PackageList
+		if code := getJSON(t, client, base+"?"+query, &got); code != http.StatusOK || got.Total != want {
+			t.Errorf("GET packages?%s: status %d, total %d; want %d", query, code, got.Total, want)
+		}
+	}
+	var sorted store.PackageList
+	if code := getJSON(t, client, base+"?page=2&size=1&sort=version&order=asc", &sorted); code != http.StatusOK ||
+		sorted.Total != 3 || sorted.Page != 2 || sorted.Size != 1 || len(sorted.Items) != 1 || sorted.Items[0].Version != "1.2" {
+		t.Fatalf("sorted page: %d, %+v", code, sorted)
+	}
+}
+
 func TestAPITokenScope(t *testing.T) {
 	ts, st := newTestServer(t)
 	ctx := context.Background()

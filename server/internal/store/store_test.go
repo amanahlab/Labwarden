@@ -227,6 +227,156 @@ func TestTargetSBOMs(t *testing.T) {
 	}
 }
 
+func TestPackageIndexLifecycle(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	m := IngestMeta{Host: "docker-1", Target: "app"}
+	upload := func(sha string) int64 {
+		t.Helper()
+		res, err := s.IngestReport(ctx, m, &grype.Report{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetTargetSBOM(ctx, res.TargetID, sha, 10, m); err != nil {
+			t.Fatal(err)
+		}
+		return res.TargetID
+	}
+	check := func(want PackageIndexStats, rows int) {
+		t.Helper()
+		got, err := s.PackageIndexStatus(ctx)
+		if err != nil || got != want {
+			t.Fatalf("index status = %+v, %v; want %+v", got, err, want)
+		}
+		var n int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM target_packages`).Scan(&n); err != nil || n != rows {
+			t.Fatalf("stored packages = %d, %v; want %d", n, err, rows)
+		}
+	}
+	id := upload("first")
+	replace := func(sha string, want bool) {
+		t.Helper()
+		got, err := s.ReplaceTargetPackages(ctx, id, sha, []PackageEntry{{Name: sha, Type: "deb"}})
+		if err != nil || got != want {
+			t.Fatalf("replace %q = %v, %v; want %v", sha, got, err, want)
+		}
+	}
+	upload("second")
+	replace("first", false)
+	if err := s.MarkTargetPackagesFailed(ctx, id, "first", "stale"); err != nil {
+		t.Fatal(err)
+	}
+	check(PackageIndexStats{Pending: 1}, 0)
+	replace("second", true)
+	upload("second")
+	check(PackageIndexStats{Indexed: 1}, 1)
+	if n, err := s.CompleteRun(ctx, m, "ok", []string{}); err != nil || n != 1 {
+		t.Fatalf("retirement: %d, %v", n, err)
+	}
+	replace("second", false)
+	check(PackageIndexStats{}, 0)
+	if pending, err := s.PendingPackageTargets(ctx, 25); err != nil || len(pending) != 0 {
+		t.Fatalf("retired target queued: %v, %v", pending, err)
+	}
+	// B3: reactivation with identical content must not reuse an empty index.
+	if got := upload("second"); got != id {
+		t.Fatalf("reactivated target = %d, want %d", got, id)
+	}
+	check(PackageIndexStats{Pending: 1}, 0)
+	pending, err := s.PendingPackageTargets(ctx, 25)
+	if err != nil || len(pending) != 1 || pending[0].TargetID != id || pending[0].SHA256 != "second" {
+		t.Fatalf("backfill = %v, %v", pending, err)
+	}
+	replace("second", true)
+	check(PackageIndexStats{Indexed: 1}, 1)
+	if ok, err := s.ReplaceTargetPackages(ctx, id+1, "second", nil); err != nil || ok {
+		t.Fatalf("missing target: applied=%v, %v", ok, err)
+	}
+}
+
+func TestPackageInventory(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	a := grype.Artifact{Name: "lib", Version: "1", Type: "deb"}
+	b := a
+	b.Locations = []grype.Location{{Path: "/b"}}
+	v := grype.Vulnerability{ID: "CVE-A", Severity: "High", KnownExploited: []grype.KEV{{}}, Fix: grype.Fix{State: "fixed"}}
+	rep := &grype.Report{Matches: []grype.Match{
+		{Artifact: a, Vulnerability: v},
+		{Artifact: b, Vulnerability: v},
+		{Artifact: a, Vulnerability: grype.Vulnerability{ID: "CVE-B", Severity: "Low"}},
+		{Artifact: a, Vulnerability: grype.Vulnerability{ID: "CVE-C", Severity: "Medium"}},
+	}}
+	for _, host := range []string{"east", "west"} {
+		m := IngestMeta{Host: host, Target: "app", Group: host}
+		res, err := s.IngestReport(ctx, m, rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetTargetSBOM(ctx, res.TargetID, host, 10, m); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := s.ReplaceTargetPackages(ctx, res.TargetID, host, []PackageEntry{
+			{Name: "lib", Version: "1", Type: "deb", Location: "/a", PURL: "pkg:deb/lib@1"},
+			{Name: "lib", Version: "1", Type: "deb", Location: "/b"},
+			{Name: "lib", Version: "2", Type: "deb"},
+			{Name: "lib", Version: "1", Type: "rpm"},
+		})
+		if err != nil || !ok {
+			t.Fatalf("replace = %v, %v", ok, err)
+		}
+	}
+	for id, status := range map[string]string{"CVE-B": "acknowledged", "CVE-C": "ignored"} {
+		if err := s.SetTriageRule(ctx, id, TriageScope{Scope: "global"}, status, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ListPackages(ctx, PackageFilter{}, Page{})
+	if err != nil || got.Total != 3 || len(got.Items) != 3 {
+		t.Fatalf("inventory = %+v, %v", got, err)
+	}
+	r := got.Items[0]
+	want := Counts{High: 1, Low: 1, Total: 2, Fixable: 1}
+	if r.Hosts != 2 || len(r.Targets) != 4 || r.Targets[1].Location != "/b" || r.PURL != "pkg:deb/lib@1" ||
+		r.Counts != want || r.Vulns != 2 || r.KEV != 1 || got.Items[1].Vulns != 0 || got.Items[2].Vulns != 0 {
+		t.Fatalf("unexpected package rows: %+v", got.Items)
+	}
+	f := PackageFilter{Name: "lib", Version: "1", Group: "west", Vulnerable: true}
+	got, err = s.ListPackages(ctx, f, Page{Sort: "vulns", Order: "desc"})
+	if err != nil || got.Total != 1 || len(got.Items) != 1 || got.Items[0].Hosts != 1 ||
+		len(got.Items[0].Targets) != 2 || got.Items[0].Targets[0].HostName != "west" {
+		t.Fatalf("filtered = %+v, %v", got, err)
+	}
+}
+
+func TestPackageExactLookupPlan(t *testing.T) {
+	s := openTest(t)
+	q, args := (PackageFilter{Name: "lib", Version: "1"}).inventorySQL()
+	rows, err := s.r.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+q+packageCountsSQL+`
+		SELECT i.name, i.version, i.type, MAX(i.purl), c.vulns FROM inventory i
+		LEFT JOIN counts c USING(name,version,type) GROUP BY i.name,i.version,i.type`, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(detail)
+		// The four-column membership probe in active is not the outer lookup.
+		if strings.Contains(detail, "SEARCH tp") && strings.Contains(detail, "target_packages_name (name=? AND version=?)") {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil || !found {
+		t.Fatalf("exact lookup did not use the name/version index: %v", err)
+	}
+}
+
 func TestRematchKeepsARetiredTargetRetired(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
@@ -1516,5 +1666,49 @@ func TestMetricsSnapshot(t *testing.T) {
 	}
 	if snap.Images["local"] != 1 {
 		t.Fatalf("images: %+v", snap.Images)
+	}
+}
+
+func TestPackageInventoryExcludesSupersededAndFailedIndex(t *testing.T) {
+	ctx := context.Background()
+	st := openTest(t)
+	res, err := st.IngestReport(ctx, IngestMeta{Host: "vm-stale", Kind: "vm", Group: "lab", Target: "/"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha1 := strings.Repeat("a", 64)
+	sha2 := strings.Repeat("b", 64)
+	if err := st.SetTargetSBOM(ctx, res.TargetID, sha1, 100, IngestMeta{Host: "vm-stale", Target: "/"}); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := st.ReplaceTargetPackages(ctx, res.TargetID, sha1, []PackageEntry{
+		{Name: "oldpkg", Version: "1.0", Type: "deb", Location: "/var/lib/dpkg/status"},
+	})
+	if err != nil || !ok {
+		t.Fatalf("initial index: ok=%v err=%v", ok, err)
+	}
+	// New SBOM arrives and fails to parse; superseded rows must not appear in inventory or ecosystems.
+	if err := st.SetTargetSBOM(ctx, res.TargetID, sha2, 120, IngestMeta{Host: "vm-stale", Target: "/"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkTargetPackagesFailed(ctx, res.TargetID, sha2, "corrupt sbom"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 25})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 0 || len(list.Items) != 0 {
+		t.Fatalf("expected 0 packages after failed replacement index, got total=%d items=%+v", list.Total, list.Items)
+	}
+	if list.IndexStatus.Failed != 1 || list.IndexStatus.Indexed != 0 {
+		t.Fatalf("index_status = %+v, want failed=1 indexed=0", list.IndexStatus)
+	}
+	ecos, err := st.PackageEcosystems(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ecos) != 0 {
+		t.Fatalf("expected 0 ecosystems after failed replacement index, got %v", ecos)
 	}
 }

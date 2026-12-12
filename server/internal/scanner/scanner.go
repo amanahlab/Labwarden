@@ -32,6 +32,8 @@ type Scanner struct {
 	log     *slog.Logger
 	timeout time.Duration
 
+	onSBOMStored func(context.Context, int64, string)
+
 	dbDir    string       // grype's cache dir; see db.go
 	dbLock   sync.RWMutex // scans read-lock; swapping in a new DB write-locks
 	updating atomic.Bool  // a DB update is running
@@ -57,6 +59,11 @@ type Status struct {
 // against every new DB like the SBOMs agents upload.
 func New(bin, syft string, files *sboms.Files, st *store.Store, log *slog.Logger) *Scanner {
 	return &Scanner{bin: bin, syft: syft, sboms: files, st: st, log: log, timeout: 20 * time.Minute, dbDir: grypeDBDir()}
+}
+
+// OnSBOMStored registers a callback for successful central scans before workers start.
+func (s *Scanner) OnSBOMStored(fn func(ctx context.Context, targetID int64, sha string)) {
+	s.onSBOMStored = fn
 }
 
 func (s *Scanner) Status() Status {
@@ -102,6 +109,9 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 		err = s.st.SetTargetSBOM(ctx, res.TargetID, sha, size, meta)
 	}
 	if err == nil {
+		if s.onSBOMStored != nil {
+			s.onSBOMStored(ctx, res.TargetID, sha)
+		}
 		_ = s.st.MarkCentralRun(ctx, id, "ok")
 		_, _ = s.st.CompleteRun(ctx, meta, "ok", nil)
 		s.event(ctx, "info", c.HostName, fmt.Sprintf("central scan of %s finished in %s: %d findings (%d new, %d fixed)",

@@ -379,4 +379,22 @@ CREATE TABLE api_tokens (
   revoked_at TEXT
 );
 `,
+	// 12: inventory from each target's latest Syft SBOM. Existing SBOMs
+	// start pending so the index can be built in bounded batches.
+	`
+ALTER TABLE target_sboms ADD COLUMN pkgs_sha TEXT NOT NULL DEFAULT '';
+ALTER TABLE target_sboms ADD COLUMN pkgs_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE target_sboms ADD COLUMN pkgs_error TEXT NOT NULL DEFAULT '';
+CREATE TABLE target_packages (
+  target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+  seq       INTEGER NOT NULL,
+  name      TEXT NOT NULL,
+  version   TEXT NOT NULL DEFAULT '',
+  type      TEXT NOT NULL DEFAULT '',
+  purl      TEXT NOT NULL DEFAULT '',
+  location  TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (target_id, seq)
+) WITHOUT ROWID;
+CREATE INDEX target_packages_name ON target_packages(name, version, type, target_id);
+`,
 }

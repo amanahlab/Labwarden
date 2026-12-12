@@ -157,6 +157,36 @@ export interface PackageRemediationRow extends Counts {
   score: number
 }
 
+export interface PackageTarget {
+  id: number
+  name: string
+  host_id: number
+  host_name: string
+  group: string
+  location: string
+}
+
+export interface PackageIndexStats {
+  indexed: number
+  pending: number
+  failed: number
+}
+
+export interface PackageInventoryRow extends Counts {
+  name: string
+  version: string
+  pkg_type: string
+  purl: string
+  hosts: number
+  targets: PackageTarget[]
+  vulns: number
+  kev: number
+}
+
+export interface PackageList extends List<PackageInventoryRow> {
+  index_status: PackageIndexStats
+}
+
 export interface VulnDetail {
   id: string
   severity: Severity

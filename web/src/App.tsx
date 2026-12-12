@@ -31,6 +31,7 @@ const router = createBrowserRouter([
       { path: "hosts", handle: { title: "Hosts" }, lazy: async () => ({ Component: (await import("@/pages/Hosts")).HostsPage }) },
       { path: "hosts/:id", handle: { title: "Hosts" }, lazy: async () => ({ Component: (await import("@/pages/HostDetail")).HostDetailPage }) },
       { path: "images", handle: { title: "Images" }, lazy: async () => ({ Component: (await import("@/pages/Images")).ImagesPage }) },
+      { path: "inventory", handle: { title: "Inventory" }, lazy: async () => ({ Component: (await import("@/pages/Inventory")).InventoryPage }) },
       { path: "scans", handle: { title: "Scans" }, lazy: async () => ({ Component: (await import("@/pages/Scans")).ScansPage }) },
       { path: "logs", handle: { title: "Logs" }, lazy: async () => ({ Component: (await import("@/pages/Logs")).LogsPage }) },
       { path: "settings", handle: { title: "Settings" }, lazy: async () => ({ Component: (await import("@/pages/Settings")).SettingsPage }) },

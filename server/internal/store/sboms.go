@@ -16,7 +16,11 @@ func (s *Store) SetTargetSBOM(ctx context.Context, targetID int64, sha string, s
 	}
 	_, err = s.w.ExecContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
 		VALUES(?,?,?,?,?) ON CONFLICT(target_id) DO UPDATE SET
-		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at`,
+		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at,
+		  pkgs_status=CASE WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
+		    THEN 'indexed' ELSE 'pending' END,
+		  pkgs_error=CASE WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
+		    THEN target_sboms.pkgs_error ELSE '' END`,
 		targetID, sha, size, string(meta), now())
 	return err
 }

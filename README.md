@@ -14,6 +14,7 @@ A homelab vulnerability dashboard. Agents on your VMs and Docker hosts catalog t
 </picture>
 
 - **Overview**: critical/high counts, known exploited (CISA KEV), fix availability, a 7/30/90-day trend, the riskiest hosts and the top vulnerabilities.
+- **Inventory**: find installed packages across live hosts, including packages with no findings. Each name, version and ecosystem shows the hosts, targets and installation paths, with distinct active vulnerability and KEV counts.
 - **Vulnerabilities**: one row per CVE/GHSA, per package instance, per host or per package location (path on a target), each drilling down to its package instances. Search, sort, filter by severity, KEV, fix state, triage status, group and ecosystem. Paginated, with CSV export.
 - **Vulnerability detail**: description, references, CVSS, EPSS, risk, CWEs, affected packages, and triage (acknowledge, ignore, or mark as a false positive, globally or for one host).
 - **Hosts**: health (healthy, stale, failing), grouped by group or kind, plus per-host findings, targets, scan history and logs. A target with a stored SBOM can be downloaded as the raw Syft JSON (`GET /api/v1/targets/{id}/sbom`, admin session only).
@@ -56,7 +57,7 @@ Settings are optional. They go in a `.env` file next to `docker-compose.yml`; [`
 | UI | React 19, Vite, Chakra UI v3, TanStack Query, Recharts |
 | Agent | POSIX `sh`, needs only `curl`, `gzip` and `syft` (pinned `v1.57.0`, bumped together with Grype) |
 | Image | Alpine with the pinned Grype binary, non-root, health-checked |
-| Jobs | [River](https://riverqueue.com) on its own SQLite file (`queue.db`): SBOM matching, central scans, re-matches, the daily DB update |
+| Jobs | [River](https://riverqueue.com) on its own SQLite file (`queue.db`): SBOM matching, package indexing, central scans, re-matches, the daily DB update |
 
 ### How scans are scheduled
 
@@ -91,6 +92,12 @@ An image scan also costs Docker about half as much CPU again, exporting the imag
    On a Docker host (LabWarden 0.3.0 or later) this call also carries `images`: one entry per running container, `{container, ref, image_id, repo_digests, created}`, taken from the Docker API (`ref` is the container's `Config.Image`). It is the complete list for the host and replaces what the **Images** page showed for it; a call without `images` leaves the list alone, and `[]` means nothing runs. At most 1000 entries (more gets `400`); an entry with a bad name, reference or image ID is dropped with a warning in **Logs**. A dashboard older than the agent answers `400` to the unknown field, and the agent then reports the run once more without it, so upgrade the server first.
 
 A host that misses more than 2.5× its reported interval is marked **stale**. A host whose last run ended in error is marked **failing**. All agent requests use `Authorization: Bearer <credential>`, and a credential speaks only for its own host: a request that names another host gets `403`. Enrollment tokens are created in Settings with an expiry (1 hour, 24 hours, 7 days or never) and an optional limit on uses; they can only enroll. Tokens and credentials are stored only as SHA-256 hashes. Repeated bad tokens from one address get `429`. Agents that already hold a valid credential keep working from that address; a new enrollment from it waits until the lockout runs out.
+
+### Package inventory
+
+With an admin session or a read-only API token, use `GET /api/v1/packages` to search by `q` (package name, version, package URL, host or target). Filter by `name`, `version`, `pkg_type`, `host_id`, `target_id`, `group` or `vulnerable=true`. For example, `GET /api/v1/packages?name=openssl&pkg_type=deb` lists installed versions of the Debian package. `GET /api/v1/packages/ecosystems` lists the available `pkg_type` values.
+
+New agent and central SBOMs are indexed separately from scans. On startup and every five minutes, the server queues up to 25 pending targets, so existing SBOMs need no new scan. The response's `index_status` counts indexed, pending and failed live targets. An invalid SBOM or one with more than 50,000 artifacts fails indexing without failing the scan.
 
 ## Installing agents
 
@@ -147,7 +154,7 @@ Agent options (environment variables, or `/etc/labwarden/agent.env` on VMs):
 | `LABWARDEN_TRUSTED_PROXIES` | | Reverse proxies allowed to set `X-Forwarded-For` and `X-Forwarded-Proto`: IP addresses or CIDR ranges, comma-separated (e.g. `172.18.0.10`). List the proxy's own address, not its Docker network: a whole range such as `172.18.0.0/16` also covers Docker's gateway, which is where direct connections to a published port come from. Without it, the client address is the TCP peer, so login lockouts behind a proxy apply to the proxy as a whole |
 | `LABWARDEN_MAX_REPORT_MB` | `256` | Maximum upload size in MB; a gzipped upload may decompress to at most 4 times that |
 | `LABWARDEN_SCAN_WORKERS` | `2` | Grype processes run at once (about 115 MB each) |
-| `LABWARDEN_QUEUE_MAX` | `1000` | Queued jobs above which SBOM uploads get `503` and stay in the agent's spool |
+| `LABWARDEN_QUEUE_MAX` | `1000` | When this many scan jobs are waiting, SBOM uploads get `503` and stay in the agent's spool. Inventory and maintenance jobs do not count |
 | `LABWARDEN_EVENT_RETENTION` | `50000` | Number of log events kept |
 | `LABWARDEN_METRICS` | `off` | `bearer` serves a Prometheus text exposition (0.0.4) on `GET /metrics` behind `Authorization: Bearer`; anything else answers `404`. Session cookies are never accepted, so point a scraper's bearer token at it |
 | `LABWARDEN_METRICS_TOKEN` | | Optional dedicated bearer token for `/metrics` (at least 16 characters, never logged or shown). A read-only `vxr_` API token works too |
