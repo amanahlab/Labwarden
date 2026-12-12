@@ -217,6 +217,125 @@ func TestSubmittedSBOMIsMatchedAndKept(t *testing.T) {
 	}
 }
 
+func TestIndexPackagesFromUpload(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	events, cancel := q.client.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
+	defer cancel()
+	if err := q.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m := store.IngestMeta{Host: "vm1", Target: "/"}
+	doc := `{"artifacts":[{"name":"lib","version":"2","type":"deb","locations":[{"path":"/lib"}]}]}`
+	if _, err := q.SubmitSBOM(ctx, m, strings.NewReader(doc)); err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.After(15 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.Job.Kind != (IndexPackagesArgs{}).Kind() {
+				continue
+			}
+			if event.Kind != river.EventKindJobCompleted || event.Job.Queue != QueueIndex || event.Job.MaxAttempts != 3 {
+				t.Fatalf("index job: %s queue=%s maxAttempts=%d", event.Kind, event.Job.Queue, event.Job.MaxAttempts)
+			}
+			got, err := st.ListPackages(ctx, store.PackageFilter{}, store.Page{})
+			if err != nil || got.IndexStatus.Indexed != 1 || len(got.Items) != 1 ||
+				got.Items[0].Name != "lib" || len(got.Items[0].Targets) != 1 || got.Items[0].Targets[0].Location != "/lib" {
+				t.Fatalf("inventory = %+v, %v", got, err)
+			}
+			return
+		case <-timeout:
+			t.Fatal("no index job after matching uploaded SBOM")
+		}
+	}
+}
+
+func TestCentralScanQueuesStoredSBOMForIndexing(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	q.sc.OnSBOMStored(q.EnqueueIndexPackages)
+	c, err := st.CreateCentralTarget(ctx, store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.sc.ScanCentral(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.PendingPackageTargets(ctx, 1)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %v, %v", pending, err)
+	}
+	var n int
+	err = q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE queue='index' AND kind='index_packages'
+		AND json_extract(args,'$.target_id')=? AND json_extract(args,'$.sha256')=?`,
+		pending[0].TargetID, pending[0].SHA256).Scan(&n)
+	if err != nil || n != 1 {
+		t.Fatalf("matching index jobs = %d, %v", n, err)
+	}
+}
+
+func TestPackageBackfillAndParseFailure(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	sha, size, err := q.sboms.Put(strings.NewReader(`{"artifacts":[`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first int64
+	for i := range 26 {
+		m := store.IngestMeta{Host: "vm1", Target: string(rune('a' + i))}
+		res, err := st.IngestReport(ctx, m, &grype.Report{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = res.TargetID
+		}
+		if err := st.SetTargetSBOM(ctx, res.TargetID, sha, size, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backfill := func(want int) {
+		t.Helper()
+		if err := (&packageBackfillWorker{q: q}).Work(ctx, &river.Job[PackageBackfillArgs]{}); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE queue='index'`).Scan(&n); err != nil || n != want {
+			t.Fatalf("queued = %d, %v; want %d", n, err, want)
+		}
+	}
+	backfill(25)
+	backfill(25) // Pending jobs are unique even across backfill runs.
+	job := &river.Job[IndexPackagesArgs]{Args: IndexPackagesArgs{TargetID: first, SHA256: sha}}
+	if err := (&indexPackagesWorker{q: q}).Work(ctx, job); err != nil {
+		t.Fatalf("parse failure should not trigger a retry: %v", err)
+	}
+	if got, err := st.PackageIndexStatus(ctx); err != nil || got.Failed != 1 || got.Pending != 25 {
+		t.Fatalf("index status = %+v, %v", got, err)
+	}
+	backfill(26) // Skip the failed target and pick up the last pending one.
+}
+
+func TestSubmitSBOMIgnoresIndexBacklog(t *testing.T) {
+	q, _ := setup(t, true, func(cfg *Config) { cfg.MaxQueued = 1 })
+	ctx := t.Context()
+	for _, args := range []river.JobArgs{IndexPackagesArgs{TargetID: 1, SHA256: "abc"}, PackageBackfillArgs{}} {
+		if _, err := q.client.Insert(ctx, args, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := store.IngestMeta{Host: "vm1"}
+	if _, err := q.SubmitSBOM(ctx, m, strings.NewReader(`{"artifacts":[]}`)); err != nil {
+		t.Fatalf("non-scan jobs blocked an upload: %v", err)
+	}
+	if _, err := q.SubmitSBOM(ctx, m, strings.NewReader(`{"artifacts":[{}]}`)); !errors.Is(err, ErrBusy) {
+		t.Fatalf("scan backlog: got %v, want ErrBusy", err)
+	}
+}
+
 func TestSubmitSBOMRefusesWhenTheDiskIsFull(t *testing.T) {
 	q, _ := setup(t, true)
 	q.cfg.MinFreeBytes = 1 << 62
