@@ -43,8 +43,11 @@ export function duration(ms?: number): string {
 
 export function interval(sec?: number): string {
   if (!sec) return "—"
+  if (sec < 60) return `${sec}s`
   if (sec % 86400 === 0) return `${sec / 86400}d`
   if (sec % 3600 === 0) return `${sec / 3600}h`
+  if (sec % 60 === 0) return `${sec / 60}m`
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ${sec % 60}s`
   return `${Math.round(sec / 60)}m`
 }
 

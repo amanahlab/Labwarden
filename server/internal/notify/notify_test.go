@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amanahlab/labwarden/server/internal/grype"
+	"github.com/amanahlab/labwarden/server/internal/registry"
 	"github.com/amanahlab/labwarden/server/internal/store"
 )
 
@@ -24,7 +25,7 @@ type hook struct {
 
 func receiver(t *testing.T, status int) (*httptest.Server, *hook) {
 	t.Helper()
-	h := &hook{reqs: make(chan *http.Request, 4), body: make(chan []byte, 4)}
+	h := &hook{reqs: make(chan *http.Request, 32), body: make(chan []byte, 32)}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		h.reqs <- r
@@ -46,7 +47,6 @@ func setup(t *testing.T, cfg Config) (*Notifier, *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.OnIngest(n.Ingested)
 	return n, st
 }
 
@@ -64,6 +64,27 @@ func report(t *testing.T) *grype.Report {
 	return rep
 }
 
+// match is one synthetic finding for building test reports.
+func match(id, severity, pkg, fixState string, kev bool) grype.Match {
+	m := grype.Match{
+		Vulnerability: grype.Vulnerability{ID: id, Severity: severity, Fix: grype.Fix{State: fixState}},
+		Artifact:      grype.Artifact{Name: pkg, Version: "1.0", Type: "deb"},
+	}
+	if kev {
+		m.Vulnerability.KnownExploited = []grype.KEV{{CVE: id}}
+	}
+	return m
+}
+
+// synth builds a minimal grype report out of matches.
+func synth(matches ...grype.Match) *grype.Report {
+	return &grype.Report{
+		Source:     grype.Source{Type: "directory"},
+		Descriptor: grype.Descriptor{Name: "grype", Version: "test"},
+		Matches:    matches,
+	}
+}
+
 func wait(t *testing.T, h *hook) (*http.Request, []byte) {
 	t.Helper()
 	select {
@@ -75,44 +96,323 @@ func wait(t *testing.T, h *hook) (*http.Request, []byte) {
 	}
 }
 
-func TestAlertOnFirstScanThenQuietOnRepeat(t *testing.T) {
-	ts, h := receiver(t, http.StatusNoContent)
-	_, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", KEV: true, PublicURL: "http://labwarden.lan/"})
-	ctx := context.Background()
-	meta := store.IngestMeta{Host: "vm-1", Kind: "vm"}
+// drain returns whatever webhooks arrived without waiting.
+func drain(h *hook) int {
+	n := 0
+	for {
+		select {
+		case <-h.reqs:
+			<-h.body
+			n++
+		default:
+			return n
+		}
+	}
+}
 
-	if _, err := st.IngestReport(ctx, meta, report(t)); err != nil {
+func want(t *testing.T, h *hook, n int) {
+	t.Helper()
+	if got := drain(h); got != n {
+		t.Fatalf("webhook calls = %d, want %d", got, n)
+	}
+}
+
+func ingest(t *testing.T, st *store.Store, m store.IngestMeta, rep *grype.Report) *store.IngestResult {
+	t.Helper()
+	res, err := st.IngestReport(context.Background(), m, rep)
+	if err != nil {
 		t.Fatal(err)
 	}
-	r, b := wait(t, h)
-	if r.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("content type %q", r.Header.Get("Content-Type"))
+	return res
+}
+
+func flush(t *testing.T, n *Notifier) int {
+	t.Helper()
+	sent, err := n.FlushPending(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
+	return sent
+}
+
+func TestFlushCoalescesScansPerHost(t *testing.T) {
+	ts, h := receiver(t, http.StatusNoContent)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", KEV: true})
+	ctx := context.Background()
+	_ = ctx
+	ingest(t, st, store.IngestMeta{Host: "vm-1", Target: "/"}, report(t))
+	ingest(t, st, store.IngestMeta{Host: "vm-1", Target: "/opt"}, report(t))
+	ingest(t, st, store.IngestMeta{Host: "vm-2", Target: "/"}, report(t))
+
+	if sent := flush(t, n); sent != 2 {
+		t.Fatalf("sent = %d, want 2", sent)
+	}
+	want(t, h, 2)
+}
+
+func TestRepeatScanAlertsNothing(t *testing.T) {
+	ts, h := receiver(t, http.StatusNoContent)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical"})
+	meta := store.IngestMeta{Host: "vm-1"}
+	ingest(t, st, meta, report(t))
+	ingest(t, st, meta, report(t)) // nothing new the second time
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("sent = %d, want 1", sent)
+	}
+	want(t, h, 1)
+	if sent := flush(t, n); sent != 0 {
+		t.Fatalf("second flush sent %d", sent)
+	}
+}
+
+func TestRematchesCoalesceIntoOneMessage(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Low"})
+	r1 := synth(match("CVE-OLD-1", "High", "pkg-a", "fixed", false))
+	r2 := synth(match("CVE-OLD-1", "High", "pkg-a", "fixed", false),
+		match("CVE-NEW-1", "Critical", "pkg-b", "fixed", true))
+	// Two hosts, two targets each: initial scans drain as per-host alerts.
+	for _, host := range []string{"vm-1", "vm-2"} {
+		for _, target := range []string{"/a", "/b"} {
+			ingest(t, st, store.IngestMeta{Host: host, Target: target}, r1)
+		}
+	}
+	flush(t, n)
+	want(t, h, 2)
+	// A DB re-match of every target finds CVE-NEW-1 on each: 8 rows, 1 alert.
+	for _, host := range []string{"vm-1", "vm-2"} {
+		for _, target := range []string{"/a", "/b"} {
+			m := store.IngestMeta{Host: host, Target: target, Rematch: true}
+			ingest(t, st, m, r2)
+		}
+	}
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("sent = %d, want 1 coalesced message", sent)
+	}
+	_, b := wait(t, h)
+	want(t, h, 0)
+	if !strings.Contains(string(b), "CVE-NEW-1") || !strings.Contains(string(b), "vm-2") {
+		t.Fatalf("coalesced payload: %s", b)
+	}
+}
+
+func TestUploadAndRematchRaceDeduplicates(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Low"})
+	m := store.IngestMeta{Host: "vm-1", Target: "/"}
+	// An upload queues CVE-X, then an older SBOM's findings go away and a
+	// re-match queues the same CVE-X again before the window flushes.
+	ingest(t, st, m, synth(match("CVE-X", "Critical", "pkg-a", "fixed", false)))
+	ingest(t, st, m, synth(match("CVE-Y", "Critical", "pkg-a", "fixed", false)))
+	m.Rematch = true
+	ingest(t, st, m, synth(match("CVE-X", "Critical", "pkg-a", "fixed", false)))
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("sent = %d, want 1", sent)
+	}
+	_, b := wait(t, h)
+	want(t, h, 0)
 	var p struct {
-		Title, Text, Content, Host, Link string
-		Findings                         []store.NewFinding
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(b, &p); err != nil {
 		t.Fatal(err)
 	}
-	if p.Host != "vm-1" || len(p.Findings) == 0 || p.Text == "" || p.Content != p.Text || !strings.HasPrefix(p.Link, "http://labwarden.lan/hosts/") {
-		t.Fatalf("payload: %s", b)
+	if strings.Count(p.Message, "CVE-X") != 1 {
+		t.Fatalf("CVE-X alerted more than once: %s", b)
 	}
-	for _, f := range p.Findings {
-		if f.Severity != "Critical" && !f.KEV {
-			t.Fatalf("below threshold: %+v", f)
-		}
-	}
+}
 
-	// Same report again: nothing is new, so no alert.
-	if _, err := st.IngestReport(ctx, meta, report(t)); err != nil {
+func TestGroupAndFixableFilters(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Low", Groups: []string{"prod"}, FixableOnly: true})
+	rep := synth(
+		match("CVE-FIX", "Critical", "pkg-a", "fixed", false),
+		match("CVE-NOFIX", "Critical", "pkg-b", "not-fixed", false),
+	)
+	ingest(t, st, store.IngestMeta{Host: "prod-1", Group: "prod"}, rep)
+	ingest(t, st, store.IngestMeta{Host: "dev-1", Group: "dev"}, rep)
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("sent = %d, want 1", sent)
+	}
+	_, b := wait(t, h)
+	want(t, h, 0)
+	if !strings.Contains(string(b), "CVE-FIX") || strings.Contains(string(b), "CVE-NOFIX") || strings.Contains(string(b), "dev-1") {
+		t.Fatalf("filters: %s", b)
+	}
+}
+
+func TestScopedTriageSuppressesAtFlush(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Low"})
+	ctx := context.Background()
+	res := ingest(t, st, store.IngestMeta{Host: "vm-1"},
+		synth(match("CVE-A", "Critical", "pkg-a", "fixed", false)))
+	if err := st.SetTriageRule(ctx, "CVE-A", store.TriageScope{TargetID: res.TargetID}, "ignored", "accepted", ""); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-h.reqs:
-		t.Fatal("alerted on a repeat scan")
-	case <-time.After(300 * time.Millisecond):
+	if sent := flush(t, n); sent != 0 {
+		t.Fatalf("suppressed finding alerted, sent = %d", sent)
 	}
+	want(t, h, 0)
+}
+
+func TestDisabledNotifierDrainsQueue(t *testing.T) {
+	n, st := setup(t, Config{MinSeverity: "Low"}) // no URL
+	ingest(t, st, store.IngestMeta{Host: "vm-1"}, synth(match("CVE-A", "Critical", "pkg-a", "fixed", false)))
+	if sent := flush(t, n); sent != 0 {
+		t.Fatalf("sent = %d", sent)
+	}
+	rows, err := st.ListPendingAlerts(context.Background(), 10)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("pending = %v rows, %v; want empty", len(rows), err)
+	}
+}
+
+func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
+	ts, h := receiver(t, http.StatusInternalServerError)
+	secret := ts.URL + "/hooks/s3cr3t-token"
+	n, st := setup(t, Config{URL: secret, MinSeverity: "Low"})
+	ingest(t, st, store.IngestMeta{Host: "vm-1"}, synth(match("CVE-A", "Critical", "pkg-a", "fixed", false)))
+	ctx := context.Background()
+	for i := 0; i < maxDeliveries; i++ {
+		if sent := flush(t, n); sent != 0 {
+			t.Fatalf("flush %d sent %d", i, sent)
+		}
+	}
+	if got := drain(h); got != maxDeliveries {
+		t.Fatalf("webhook attempts = %d, want %d", got, maxDeliveries)
+	}
+	rows, _ := st.ListPendingAlerts(ctx, 10)
+	if len(rows) != 0 {
+		t.Fatalf("rows left after %d attempts: %d", maxDeliveries, len(rows))
+	}
+	// Events mention the failure but never the webhook URL or its secret.
+	ev, err := st.ListEvents(ctx, store.EventFilter{Level: []string{"warn"}}, store.Page{Size: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ev.Items {
+		if strings.Contains(e.Message, "s3cr3t") || strings.Contains(e.Message, ts.URL) {
+			t.Fatalf("webhook URL leaked into event: %q", e.Message)
+		}
+	}
+	if len(ev.Items) == 0 {
+		t.Fatal("no failure event recorded")
+	}
+}
+
+func TestOperationalHostTransitions(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Operational: true})
+	ctx := context.Background()
+	m := store.IngestMeta{Host: "vm-1", Group: "prod"}
+	ingest(t, st, m, synth())
+	if sent, err := n.CheckOperational(ctx); err != nil || sent != 0 {
+		t.Fatalf("ok host: sent %d, err %v", sent, err)
+	}
+	// ok -> failing alerts once.
+	if _, err := st.CompleteRun(ctx, m, "error", nil); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _ := n.CheckOperational(ctx); sent != 1 {
+		t.Fatalf("failing host: sent %d, want 1", sent)
+	}
+	want(t, h, 1)
+	if sent, _ := n.CheckOperational(ctx); sent != 0 {
+		t.Fatalf("still failing: sent %d, want 0", sent)
+	}
+	// failing -> ok -> failing alerts again.
+	if _, err := st.CompleteRun(ctx, m, "ok", nil); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _ := n.CheckOperational(ctx); sent != 0 {
+		t.Fatalf("recovered: sent %d, want 0", sent)
+	}
+	if _, err := st.CompleteRun(ctx, m, "error", nil); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _ := n.CheckOperational(ctx); sent != 1 {
+		t.Fatalf("failing again: sent %d, want 1", sent)
+	}
+	want(t, h, 1)
+}
+
+func TestOperationalOutdatedVulnerableImage(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Operational: true})
+	ctx := context.Background()
+	ingest(t, st, store.IngestMeta{Host: "docker-1", Kind: "docker", Target: "nginx:1.25"}, report(t))
+	if err := st.ReplaceHostImages(ctx, "docker-1", []store.ContainerImage{{
+		Container: "web", Ref: "nginx:1.25", Registry: "docker.io",
+		Repository: "docker.io/library/nginx", Tag: "1.25",
+		ImageID: "sha256:aaaa", RepoDigest: "sha256:old"}}); err != nil {
+		t.Fatal(err)
+	}
+	up := registry.Result{Digest: "sha256:new", Outcome: registry.OK, Listed: true}
+	if err := st.SaveImageCheck(ctx, "docker.io/library/nginx", "1.25", up); err != nil {
+		t.Fatal(err)
+	}
+	if sent, err := n.CheckOperational(ctx); err != nil || sent != 1 {
+		t.Fatalf("outdated image: sent %d, err %v; want 1", sent, err)
+	}
+	_, b := wait(t, h)
+	want(t, h, 0)
+	if !strings.Contains(string(b), "nginx") {
+		t.Fatalf("image alert: %s", b)
+	}
+	if sent, _ := n.CheckOperational(ctx); sent != 0 {
+		t.Fatalf("same digest: sent %d, want 0", sent)
+	}
+	up.Digest = "sha256:newer"
+	if err := st.SaveImageCheck(ctx, "docker.io/library/nginx", "1.25", up); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _ := n.CheckOperational(ctx); sent != 1 {
+		t.Fatalf("new upstream digest: sent %d, want 1", sent)
+	}
+	want(t, h, 1)
+}
+
+func TestDBFailureAlertsOnceUntilCleared(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, _ := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Operational: true})
+	ctx := context.Background()
+	n.AlertDBFailure(ctx, "download failed")
+	n.AlertDBFailure(ctx, "download failed again")
+	want(t, h, 1)
+	n.ClearDBFailure(ctx)
+	n.AlertDBFailure(ctx, "download failed")
+	want(t, h, 1)
+	// Operational off: silent.
+	n2, _ := setup(t, Config{URL: ts.URL, MinSeverity: "Critical"})
+	n2.AlertDBFailure(ctx, "x")
+	want(t, h, 0)
+}
+
+func TestDigestSends(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Digest: "daily"})
+	ingest(t, st, store.IngestMeta{Host: "vm-1"}, report(t))
+	if err := n.SendDigest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, b := wait(t, h)
+	if !strings.Contains(string(b), "digest") || !strings.Contains(string(b), "critical") {
+		t.Fatalf("digest payload: %s", b)
+	}
+	n2, _ := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Digest: "weekly"})
+	if err := n2.SendDigest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, b = wait(t, h)
+	if !strings.Contains(string(b), "weekly") {
+		t.Fatalf("weekly digest: %s", b)
+	}
+	n3, _ := setup(t, Config{URL: ts.URL, MinSeverity: "Critical"}) // off
+	if err := n3.SendDigest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want(t, h, 0)
 }
 
 func TestAlertingFiltersAndSuppresses(t *testing.T) {
@@ -132,37 +432,6 @@ func TestAlertingFiltersAndSuppresses(t *testing.T) {
 	}
 	if strings.Join(ids, ",") != "CVE-3,CVE-4,CVE-2" {
 		t.Fatalf("got %v", ids)
-	}
-}
-
-func TestTriageSuppressesAlert(t *testing.T) {
-	ts, h := receiver(t, http.StatusOK)
-	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Low"})
-	ctx := context.Background()
-	res, err := st.IngestReport(ctx, store.IngestMeta{Host: "vm-1"}, report(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wait(t, h)
-	for _, f := range res.NewFindings {
-		if err := st.SetTriage(ctx, f.VulnID, 0, "ignored", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sup, err := st.SuppressedVulns(ctx, res.HostID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := n.Alerting(res.NewFindings, sup); len(got) != 0 {
-		t.Fatalf("ignored findings still alert: %v", got)
-	}
-	// A host-level decision overrides the global ignore.
-	first := res.NewFindings[0].VulnID
-	if err := st.SetTriage(ctx, first, res.HostID, "acknowledged", ""); err != nil {
-		t.Fatal(err)
-	}
-	if sup, _ = st.SuppressedVulns(ctx, res.HostID); sup[first] {
-		t.Fatal("host override ignored")
 	}
 }
 
@@ -198,13 +467,18 @@ func TestConfigValidation(t *testing.T) {
 		{Format: "xml", MinSeverity: "High"},
 		{MinSeverity: "Negligible"},
 		{URL: "ftp://x", MinSeverity: "High"},
+		{MinSeverity: "High", Window: 10 * time.Second},
+		{MinSeverity: "High", Digest: "hourly"},
+		{MinSeverity: "High", DigestAt: "7:3"},
+		{MinSeverity: "High", DigestAt: "25:00"},
 	} {
 		if _, err := New(cfg, nil, nil); err == nil {
 			t.Errorf("accepted %+v", cfg)
 		}
 	}
 	n, err := New(Config{}, nil, nil)
-	if err != nil || n.Enabled() || n.cfg.MinSeverity != "Critical" || n.cfg.Format != "json" {
-		t.Fatalf("defaults: %v %+v", err, n)
+	if err != nil || n.Enabled() || n.cfg.MinSeverity != "Critical" || n.cfg.Format != "json" ||
+		n.cfg.Digest != "off" || n.cfg.DigestAt != "07:30" || n.cfg.Window != 60*time.Second {
+		t.Fatalf("defaults: %v %+v", err, n.cfg)
 	}
 }

@@ -349,7 +349,18 @@ export interface SystemInfo {
   max_report_mb: number
   install_sha256: string
   agent_version: string // AGENT_VERSION of the agent script this server hands out
-  notify: { enabled: boolean; format: string; min_severity: string; kev: boolean }
+  notify: {
+    enabled: boolean
+    format: string
+    min_severity: string
+    kev: boolean
+    fixable_only?: boolean
+    groups?: string[]
+    window_sec?: number
+    operational?: boolean
+    digest?: string // "off" | "daily" | "weekly"
+    digest_at?: string // "HH:MM"
+  }
   scanner: {
     available: boolean
     grype_version: string

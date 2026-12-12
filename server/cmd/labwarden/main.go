@@ -136,17 +136,32 @@ func run(log *slog.Logger) error {
 	}
 	maxMB, _ := strconv.ParseInt(env("LABWARDEN_MAX_REPORT_MB", "256"), 10, 64)
 
+	var groups []string
+	for _, g := range strings.Split(os.Getenv("LABWARDEN_NOTIFY_GROUPS"), ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			groups = append(groups, g)
+		}
+	}
+	window, err := time.ParseDuration(env("LABWARDEN_NOTIFY_WINDOW", "60s"))
+	if err != nil {
+		return errors.New("LABWARDEN_NOTIFY_WINDOW: want a duration of at least 30s, such as 60s")
+	}
 	nt, err := notify.New(notify.Config{
 		URL:         os.Getenv("LABWARDEN_NOTIFY_URL"),
 		Format:      env("LABWARDEN_NOTIFY_FORMAT", "json"),
 		MinSeverity: env("LABWARDEN_NOTIFY_MIN_SEVERITY", "Critical"),
 		KEV:         env("LABWARDEN_NOTIFY_KEV", "true") == "true",
 		PublicURL:   os.Getenv("LABWARDEN_PUBLIC_URL"),
+		Groups:      groups,
+		FixableOnly: env("LABWARDEN_NOTIFY_FIXABLE_ONLY", "false") == "true",
+		Window:      window,
+		Operational: env("LABWARDEN_NOTIFY_OP", "false") == "true",
+		Digest:      env("LABWARDEN_NOTIFY_DIGEST", "off"),
+		DigestAt:    env("LABWARDEN_NOTIFY_DIGEST_AT", "07:30"),
 	}, st, log)
 	if err != nil {
 		return err
 	}
-	st.OnIngest(nt.Ingested)
 
 	sb, err := sboms.New(filepath.Join(dataDir, "sboms"))
 	if err != nil {
@@ -171,6 +186,8 @@ func run(log *slog.Logger) error {
 
 		ImageChecker:    checker,
 		ImageCheckEvery: checkEvery,
+
+		Notifier: nt,
 	}, st, sc, log)
 	if err != nil {
 		return err

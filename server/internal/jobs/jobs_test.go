@@ -6,12 +6,20 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+
+	"github.com/amanahlab/labwarden/server/internal/grype"
+	"github.com/amanahlab/labwarden/server/internal/notify"
 	"github.com/amanahlab/labwarden/server/internal/sboms"
 	"github.com/amanahlab/labwarden/server/internal/scanner"
 	"github.com/amanahlab/labwarden/server/internal/store"
@@ -258,6 +266,82 @@ func TestRematchUsesTheStoredSBOMAndLeavesTheHostAlone(t *testing.T) {
 	})
 	if after := host(); after.LastSeen != before.LastSeen {
 		t.Fatalf("re-match moved last_seen from %s to %s", before.LastSeen, after.LastSeen)
+	}
+}
+
+// TestNotifyWorkersWiring runs the notify workers against a real notifier
+// and store without starting the queue.
+func TestNotifyWorkersWiring(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(ts.Close)
+	q, st := setup(t, true)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	nt, err := notify.New(notify.Config{URL: ts.URL, MinSeverity: "Critical", Operational: true, Digest: "daily"},
+		st, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.cfg.Notifier = nt
+	ctx := context.Background()
+	if _, err := st.IngestReport(ctx, store.IngestMeta{Host: "vm-1"}, reportFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&notifyFlushWorker{q: q}).Work(ctx, &river.Job[NotifyFlushArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("webhook calls = %d, want 1", got)
+	}
+	if err := (&opCheckWorker{q: q}).Work(ctx, &river.Job[OpCheckArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&digestWorker{q: q}).Work(ctx, &river.Job[DigestArgs]{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 { // flush + digest; host is ok, no op alert
+		t.Fatalf("webhook calls = %d, want 2", got)
+	}
+	// The DB update's terminal failure alerts once through the error handler.
+	h := &errorHandler{st: st, log: log, nt: nt}
+	row := &rivertype.JobRow{Kind: "db_update", Attempt: 5, MaxAttempts: 5}
+	h.HandleError(ctx, row, errors.New("download failed"))
+	h.HandleError(ctx, row, errors.New("download failed"))
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("webhook calls = %d, want 3", got)
+	}
+}
+
+func reportFixture(t *testing.T) *grype.Report {
+	t.Helper()
+	f, err := os.Open("../grype/testdata/alpine312.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rep, err := grype.Parse(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+func TestWeeklyAt(t *testing.T) {
+	sched, err := WeeklyAt("07:30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2026-11-09 is a Monday; the next weekly run after Sunday is Monday 07:30.
+	from := time.Date(2026, 11, 8, 4, 0, 0, 0, time.Local)
+	if got, want := sched.Next(from), time.Date(2026, 11, 9, 7, 30, 0, 0, time.Local); !got.Equal(want) {
+		t.Fatalf("next = %s, want %s", got, want)
+	}
+	if _, err := WeeklyAt("x"); err == nil {
+		t.Error("WeeklyAt accepted garbage")
 	}
 }
 
