@@ -1147,3 +1147,134 @@ func TestFindingFilterNewDaysAndPkgName(t *testing.T) {
 		t.Fatalf("new_days=30: total %d, want %d (err %v)", mo.Total, all.Total, err)
 	}
 }
+
+func TestListVulnPackages(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	ts := "2026-01-15T12:00:00Z"
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO hosts(id,name,kind,grp,first_seen,last_seen) VALUES (1,'vm-1','vm','lab',?,?)`, ts, ts)
+	exec(`INSERT INTO targets(id,host_id,name,type,latest_scan_id,first_seen,last_scanned)
+		VALUES (10,1,'img-a','image',100,?,?),(11,1,'img-b','image',101,?,?)`, ts, ts, ts, ts)
+	exec(`INSERT INTO scans(id,target_id,host_id,scanned_at,received_at) VALUES (100,10,1,?,?),(101,11,1,?,?)`, ts, ts, ts, ts)
+	for _, v := range []struct {
+		id, sev string
+		kev     int
+	}{
+		{"CVE-A", "Critical", 0}, {"CVE-B", "High", 0}, {"CVE-C", "Critical", 1},
+		{"CVE-D", "High", 0}, {"CVE-NF", "Medium", 0},
+	} {
+		exec(`INSERT INTO vulns(id,severity,kev,first_seen,updated_at) VALUES (?,?,?,?,?)`, v.id, v.sev, v.kev, ts, ts)
+	}
+	addFinding := func(scanID int64, vulnID, sev string, rank int, pkg, ver, fixState, fixVers string, kev int, risk float64) {
+		t.Helper()
+		exec(`INSERT INTO findings(scan_id,vuln_id,severity,sev_rank,pkg_name,pkg_version,pkg_type,fix_state,fix_versions,risk,kev,first_seen)
+			VALUES (?,?,?,?,?,?,'deb',?,?,?,?,?)`, scanID, vulnID, sev, rank, pkg, ver, fixState, fixVers, risk, kev, ts)
+	}
+	// Three CVEs on img-a fixed by the same openssl bump: one row.
+	addFinding(100, "CVE-A", "Critical", 5, "openssl", "1.0", "fixed", "1.1", 0, 50)
+	addFinding(100, "CVE-B", "High", 4, "openssl", "1.0", "fixed", "1.1", 0, 30)
+	addFinding(100, "CVE-C", "Critical", 5, "openssl", "1.0", "fixed", "1.1", 1, 90)
+	// Same package, another version, on a second target: its own row.
+	addFinding(101, "CVE-A", "Critical", 5, "openssl", "2.0", "fixed", "2.1", 0, 50)
+	// Fixed finding without a concrete fix version keeps its own row.
+	addFinding(100, "CVE-D", "High", 4, "curl", "3.0", "fixed", "", 0, 20)
+	// Not-fixed: excluded by default, listed by Fix="all".
+	addFinding(100, "CVE-NF", "Medium", 3, "wget", "1.0", "not-fixed", "", 0, 10)
+
+	out, err := s.ListVulnPackages(ctx, FindingFilter{}, Page{Sort: "x; DROP TABLE findings"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Total != 3 || len(out.Items) != 3 {
+		t.Fatalf("default rows: total=%d items=%d", out.Total, len(out.Items))
+	}
+	// KEV + Critical rows rank first.
+	top := out.Items[0]
+	if top.PkgName != "openssl" || top.PkgVersion != "1.0" || top.FixVersions != "1.1" ||
+		top.TargetID != 10 || top.TargetName != "img-a" || top.HostID != 1 || top.HostName != "vm-1" ||
+		top.Group != "lab" || top.PkgType != "deb" {
+		t.Fatalf("top row identity: %+v", top)
+	}
+	if top.Vulns != 3 || top.Findings != 3 || top.KEV != 1 || top.MaxRisk != 90 ||
+		top.Critical != 2 || top.High != 1 || top.Total != 3 || top.Fixable != 3 {
+		t.Fatalf("top row roll-up: %+v", top)
+	}
+	wantScore := 100 + 20 + 100 + 50 // sev weights + one KEV bonus
+	if top.Score != wantScore {
+		t.Fatalf("top score = %d, want %d", top.Score, wantScore)
+	}
+	for _, r := range out.Items[1:] {
+		if r.PkgName == "wget" {
+			t.Fatalf("not-fixed finding in default view: %+v", r)
+		}
+	}
+	var seen map[string]bool = map[string]bool{}
+	for _, r := range out.Items {
+		seen[r.PkgName+"|"+r.PkgVersion+"|"+r.FixVersions] = true
+	}
+	if !seen["openssl|1.0|1.1"] || !seen["openssl|2.0|2.1"] || !seen["curl|3.0|"] {
+		t.Fatalf("rows = %v", seen)
+	}
+
+	all, err := s.ListVulnPackages(ctx, FindingFilter{Fix: "all"}, Page{})
+	if err != nil || all.Total != 4 {
+		t.Fatalf("fix=all: total=%d err=%v, want 4", all.Total, err)
+	}
+	found := false
+	for _, r := range all.Items {
+		if r.PkgName == "wget" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("fix=all is missing the not-fixed row")
+	}
+
+	// Severity filter narrows the groups.
+	crit, err := s.ListVulnPackages(ctx, FindingFilter{Severity: []string{"Critical"}}, Page{})
+	if err != nil || crit.Total != 2 {
+		t.Fatalf("severity=Critical: total=%d err=%v, want 2", crit.Total, err)
+	}
+	for _, r := range crit.Items {
+		if r.Total != r.Critical || r.High != 0 {
+			t.Fatalf("severity filter not applied: %+v", r)
+		}
+	}
+
+	// The grouped query must keep using the triage_rules_scope index for each
+	// of the four scopes and must not fall back to full scans of triage_rules
+	// or targets.
+	planRows, err := s.r.QueryContext(ctx, `EXPLAIN QUERY PLAN
+		SELECT cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions, COUNT(*)
+		FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id
+		GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planLines []string
+	for planRows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := planRows.Scan(&id, &parent, &notused, &detail); err != nil {
+			planRows.Close()
+			t.Fatal(err)
+		}
+		planLines = append(planLines, detail)
+	}
+	planRows.Close()
+	joined := strings.Join(planLines, "\n")
+	if hits := strings.Count(joined, "triage_rules_scope"); hits != 4 {
+		t.Fatalf("expected 4 triage_rules_scope index lookups, got %d:\n%s", hits, joined)
+	}
+	for _, line := range planLines {
+		if strings.Contains(line, "SCAN triage_rules") || strings.Contains(line, "SCAN targets") {
+			t.Fatalf("unintended full scan:\n%s", joined)
+		}
+	}
+}

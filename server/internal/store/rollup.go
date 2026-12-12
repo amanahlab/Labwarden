@@ -123,3 +123,90 @@ func (s *Store) ListVulnLocations(ctx context.Context, f FindingFilter, p Page) 
 	}
 	return out, rows.Err()
 }
+
+// Per-severity counts for a remediation group, aliased so ORDER BY tiebreaks
+// and sort keys can name them.
+const remediationCountsSQL = `SUM(cf.severity='Critical') critical, SUM(cf.severity='High') high, SUM(cf.severity='Medium') medium,
+	SUM(cf.severity='Low') low, SUM(cf.severity='Negligible') negligible, SUM(cf.severity='Unknown') unknown,
+	COUNT(*) total, SUM(cf.fix_state='fixed') fixable`
+
+// remediationScoreSQL weights a package-upgrade group like scoreSQL does for
+// hosts, plus a bonus per distinct KEV vulnerability it fixes.
+const remediationScoreSQL = `(SUM(CASE cf.sev_rank WHEN 5 THEN 100 WHEN 4 THEN 20 WHEN 3 THEN 5 WHEN 2 THEN 1 ELSE 0 END)
+	+ COUNT(DISTINCT CASE WHEN cf.kev=1 THEN cf.vuln_id END)*50)`
+
+// PackageRemediationRow is the filtered findings of one installed package
+// (name, version, type) on one target that one upgrade candidate fixes.
+type PackageRemediationRow struct {
+	TargetID    int64   `json:"target_id"`
+	TargetName  string  `json:"target_name"`
+	HostID      int64   `json:"host_id"`
+	HostName    string  `json:"host_name"`
+	Group       string  `json:"group"`
+	PkgName     string  `json:"pkg_name"`
+	PkgVersion  string  `json:"pkg_version"`
+	PkgType     string  `json:"pkg_type"`
+	FixVersions string  `json:"fix_versions"`
+	Vulns       int     `json:"vulns"`
+	Findings    int     `json:"findings"`
+	KEV         int     `json:"kev"`
+	MaxRisk     float64 `json:"max_risk"`
+	Score       int     `json:"score"`
+	Counts
+}
+
+var remediationSorts = map[string]string{
+	"severity": "score",
+	"impact":   "score",
+	"kev":      "kev",
+	"vulns":    "vulns",
+	"risk":     "max_risk",
+	"package":  "cf.pkg_name",
+	"host":     "cf.host_name",
+	"target":   "cf.target_name",
+	"fix":      "cf.fix_versions",
+}
+
+// ListVulnPackages groups the filtered current findings by the package
+// upgrade that resolves them: every vulnerability a single bump of
+// pkg_name/pkg_version on a target fixes collapses into one row. It defaults
+// to fix_state='fixed' so the view is remediation-first; Fix="all" lifts the
+// restriction.
+func (s *Store) ListVulnPackages(ctx context.Context, f FindingFilter, p Page) (*List[PackageRemediationRow], error) {
+	p.norm()
+	if f.Fix == "" {
+		f.Fix = "fixed"
+	} else if f.Fix == "all" {
+		f.Fix = ""
+	}
+	var w where
+	f.apply(&w)
+	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() +
+		` GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`
+	out := &List[PackageRemediationRow]{Items: []PackageRemediationRow{}, Page: p.Page, Size: p.Size}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.target_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+		return nil, err
+	}
+	q := `SELECT cf.target_id, cf.target_name, cf.host_id, cf.host_name, cf.grp,
+	        cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions,
+	        COUNT(DISTINCT cf.vuln_id) vulns, COUNT(*) findings,
+	        COUNT(DISTINCT CASE WHEN cf.kev=1 THEN cf.vuln_id END) kev,
+	        MAX(cf.risk) max_risk, ` + remediationScoreSQL + ` score, ` + remediationCountsSQL +
+		base + p.orderBy(remediationSorts, "severity", "kev DESC, critical DESC, high DESC, max_risk DESC, cf.pkg_name ASC") + p.limit()
+	rows, err := s.r.QueryContext(ctx, q, w.args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r PackageRemediationRow
+		dest := append([]any{&r.TargetID, &r.TargetName, &r.HostID, &r.HostName, &r.Group,
+			&r.PkgName, &r.PkgVersion, &r.PkgType, &r.FixVersions,
+			&r.Vulns, &r.Findings, &r.KEV, &r.MaxRisk, &r.Score}, r.Counts.dest()...)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		out.Items = append(out.Items, r)
+	}
+	return out, rows.Err()
+}
