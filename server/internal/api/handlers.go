@@ -285,10 +285,32 @@ func (s *Server) packageEcosystems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) eolOverview(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.EOLOverview(r.Context())
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"hosts": out.Hosts, "targets": out.Targets,
+		"dataset": map[string]any{
+			"fetched_at": out.FetchedAt, "refresh_enabled": s.jobs.EOLCheckEnabled(), "cycles": out.Cycles,
+		},
+	})
+}
+
 func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	filter := q.Get("eol")
+	switch filter {
+	case "", "eol", "approaching", "any":
+	default:
+		writeErr(w, http.StatusBadRequest, "eol must be eol, approaching or any")
+		return
+	}
 	out, err := s.st.ListHosts(r.Context(), store.HostFilter{
 		Q: strings.TrimSpace(q.Get("q")), Group: q.Get("group"), Kind: q.Get("kind"), Status: q.Get("status"),
+		EOL: filter,
 	}, pageFrom(r))
 	if err != nil {
 		s.storeErr(w, r, err)
@@ -513,12 +535,18 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
+	_, fetched, cycles, err := s.st.EOLCycleMap(r.Context())
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
 	metricsMode := s.cfg.MetricsMode
 	if metricsMode == "" {
 		metricsMode = "off"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"image_check": images,
+		"eol":         map[string]any{"enabled": s.jobs.EOLCheckEnabled(), "fetched_at": fetched, "cycles": cycles},
 		"version":     s.cfg.Version,
 		"metrics": map[string]any{
 			"enabled":         s.cfg.MetricsMode == "bearer",

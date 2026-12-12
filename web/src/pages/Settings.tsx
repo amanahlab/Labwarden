@@ -24,7 +24,7 @@ import {
 } from "@chakra-ui/react"
 import { LuBell, LuCloud, LuDownload, LuKeyRound, LuLogOut, LuPlay, LuPlus, LuRefreshCw, LuTrash2 } from "react-icons/lu"
 import { api, type AgentCredential, type CentralTarget, type SystemInfo, type Token } from "@/lib/api"
-import { ago, dateTime, interval } from "@/lib/format"
+import { ago, dateTime, interval, num } from "@/lib/format"
 import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { useSheet } from "@/lib/useSheet"
 import { CodeBlock, DataTable, Empty, ErrorBox, Header, Mono, PageHeader, Panel, Select, Step } from "@/components/common"
@@ -584,6 +584,20 @@ function SystemPanel() {
             <DataList.ItemLabel>Image updates</DataList.ItemLabel>
             <DataList.ItemValue>
               <ImageCheckStatus c={s.image_check} pending={s.queue.image_checks} />
+            </DataList.ItemValue>
+          </DataList.Item>
+          <DataList.Item>
+            <DataList.ItemLabel>EOL data</DataList.ItemLabel>
+            <DataList.ItemValue>
+              {s.eol?.enabled ? (
+                <Text>
+                  endoflife.date · {num(s.eol.cycles)} cycles · updated {ago(s.eol.fetched_at)}
+                </Text>
+              ) : (
+                <Text color="fg.muted">
+                  Auto-refresh off (<Code size="sm">LABWARDEN_EOL_CHECK=false</Code>) · {num(s.eol?.cycles ?? 0)} cycles
+                </Text>
+              )}
             </DataList.ItemValue>
           </DataList.Item>
           <DataList.Item>

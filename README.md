@@ -99,6 +99,14 @@ With an admin session or a read-only API token, use `GET /api/v1/packages` to se
 
 New agent and central SBOMs are indexed separately from scans. On startup and every five minutes, the server queues up to 25 pending targets, so existing SBOMs need no new scan. The response's `index_status` counts indexed, pending and failed live targets. An invalid SBOM or one with more than 50,000 artifacts fails indexing without failing the scan.
 
+### Operating system support
+
+With an admin session or a read-only API token, `GET /api/v1/eol` lists VMs and live scan targets whose OS is past end of life (`eol`) or within 90 days of it (`approaching`). It also reports the dataset timestamp, cycle count and whether refreshes are enabled. Use `GET /api/v1/hosts?eol=eol`, `?eol=approaching` or `?eol=any` (either warning). Unknown releases have no badge. Docker agents report their own Alpine container's OS, not the host's, so only VMs get a host status. Target status uses the distribution Grype identified, including for centrally scanned images.
+
+The server starts with an embedded [endoflife.date](https://endoflife.date/) snapshot and keeps newer cached dates. On Mondays at 04:00 in `TZ`, it refreshes the dataset over HTTPS from that fixed host without following redirects. No host names, versions or inventory leave your network for this check. Set `LABWARDEN_EOL_CHECK=false` for an air-gapped installation. Local evaluation still works, and a failed refresh leaves the previous data intact. Daily and weekly digests include counts of expired hosts and targets when either is nonzero.
+
+Raspberry Pi OS follows [Debian LTS](https://www.raspberrypi.com/for-industry/software-support/). SLES service packs have their own dates. CentOS 9 means Stream 9 and comes from the bundled snapshot, not the CentOS Linux feed. Maintainers refresh the snapshot with `scripts/gen-eol.sh`.
+
 ## Installing agents
 
 Click **Add host** in the sidebar: it asks what you are connecting, creates an enrollment token and shows the commands with the dashboard URL and the token filled in. It also tells you when the host has enrolled. To do the same by hand, create a token in **Settings → Enrollment tokens** and follow the snippets on that page. The guides for the [Linux agent](docs/setup/agent-linux.md) and the [Docker agent](docs/setup/agent-docker.md) walk through every option. The token is only needed for the first run; revoking it later does not affect hosts that already enrolled.
@@ -171,6 +179,7 @@ Agent options (environment variables, or `/etc/labwarden/agent.env` on VMs):
 | `LABWARDEN_NOTIFY_OP` | `false` | `true` also sends operational alerts: stale or failing hosts, outdated images with critical/KEV findings, and a Grype DB update that keeps failing. Each alerts on change, not every check |
 | `LABWARDEN_NOTIFY_DIGEST` | `off` | `daily` or `weekly` (Monday) sends a summary instead of only per-finding alerts |
 | `LABWARDEN_NOTIFY_DIGEST_AT` | `07:30` | Digest send time (`HH:MM`, in `TZ`) |
+| `LABWARDEN_EOL_CHECK` | `true` | Set to `false` to stop all endoflife.date requests and use local [OS support dates](#operating-system-support) only |
 | `LABWARDEN_IMAGE_CHECK` | `true` | `false` stops all registry calls for the Images page (air-gapped installs); images then stay *Not checked* |
 | `LABWARDEN_IMAGE_CHECK_INTERVAL` | `24h` | How often each running image is checked upstream (a Go duration, at least `1h`) |
 | `LABWARDEN_IMAGE_REGISTRIES` | | Registries the server may ask besides the defaults, comma-separated host names (e.g. `registry.example.com:5000`). Defaults: `docker.io`, `ghcr.io`, `quay.io`, `lscr.io`, `gcr.io`, `registry.k8s.io`, `mcr.microsoft.com`, `public.ecr.aws`. A registry with credentials is allowed too |

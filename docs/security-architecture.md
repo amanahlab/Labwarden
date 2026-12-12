@@ -53,7 +53,7 @@ There are four kinds of secret, each with a narrow job:
 
 For tools that should see the dashboard without holding the admin password — a monitoring scraper, a reporting script, a second UI — Settings can issue a **read-only API token** (`vxr_…`). It is sent as `Authorization: Bearer vxr_…` and is deliberately weaker than a session:
 
-- **A fixed read-only allowlist.** It works only on `GET`/`HEAD` requests to the dashboard data endpoints (summary, trends, vulnerabilities, findings, hosts, images, groups, scans, triage). Anything that mutates, and the GETs that expose secrets or internals — `/tokens`, `/agent-credentials`, `/api-tokens`, `/events`, `/system`, `/central-targets`, and the raw SBOM download — still need a session and refuse a token with 401. The allowlist is affirmative: a new endpoint gets no token access until someone deliberately adds it.
+- **A fixed read-only allowlist.** It works only on `GET`/`HEAD` requests to the dashboard data endpoints (summary, trends, vulnerabilities, findings, hosts, OS end of life, images, groups, scans, triage). Anything that mutates, and the GETs that expose secrets or internals — `/tokens`, `/agent-credentials`, `/api-tokens`, `/events`, `/system`, `/central-targets`, and the raw SBOM download — still need a session and refuse a token with 401. The allowlist is affirmative: a new endpoint gets no token access until someone deliberately adds it.
 - **Raw SBOMs stay behind the session.** `GET /api/v1/targets/{id}/sbom` returns the stored Syft JSON, i.e. the target's complete package inventory, so only the admin session may pull it; a `vxr_` token gets 401. The file is decompressed as it streams with a bounded size cap (a gzip bomb fails instead of filling memory, and the body is never buffered whole), and the download's filename is built from sanitized host and target names — quotes, newlines and `..` are stripped — so a hostile agent-controlled name cannot break the `Content-Disposition` header.
 - **Stored hashed, scoped, revocable.** Like the other secrets, only a SHA-256 hash is kept, and the token is shown once. Each token can have an expiry and can be revoked in Settings; revocation and expiry are checked on every request.
 - **Throttled without punishing NAT.** An address that keeps presenting bad tokens is locked out for a while, logged without filling the event log, and the token itself is never logged. As with agent credentials, the lockout only refuses *bad* tokens: a valid token still gets through, so one misconfigured client cannot lock out the other tools behind the same NAT address or proxy. Recording a token's `last_used`/`last_ip` is throttled to at most once a minute per address, so a busy scraper never serializes the database's single writer.
@@ -108,6 +108,14 @@ To tell you when a running image is out of date, the dashboard asks container re
 - **It backs off.** One request runs at a time, each with a 20-second limit. A rate limit stops the check of that repository until the next round instead of retrying.
 
 `LABWARDEN_IMAGE_CHECK=false` turns this off entirely.
+
+### OS support dates are matched locally
+
+By default the server downloads support dates weekly from `https://endoflife.date/api/v1/products/`. It requests a fixed list of products, regardless of what you run. No agent data, host names or credentials go into those requests. The server refuses redirects and limits each response to 16 MiB and each request to 20 seconds. If a refresh fails, you get a warning in Logs and keep the last good dates.
+
+For an air-gapped install, set `LABWARDEN_EOL_CHECK=false`. This stops all connections to endoflife.date, including work queued before a restart. The server uses its embedded snapshot unless a newer date is cached for that release. You can check dataset freshness at `GET /api/v1/eol` with a session or read-only token.
+
+Only VMs get a host OS assessment. Docker agents read `/etc/os-release` inside their own Alpine container, so that value cannot tell you whether the machine is supported. The server checks scan targets separately using Grype's distribution information and leaves unknown releases unclassified.
 
 ### Links are checked
 

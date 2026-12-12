@@ -48,6 +48,14 @@ export interface NameCount {
   count: number
 }
 
+export interface EOLInfo {
+  state: "eol" | "approaching" | "ok"
+  product: string
+  cycle: string
+  eol_from?: string
+  days_left?: number
+}
+
 export interface Summary {
   findings: Counts
   unique: Counts
@@ -56,6 +64,10 @@ export interface Summary {
   stale_hosts: number
   failing_hosts: number
   targets: number
+  eol_hosts?: number
+  eol_targets?: number
+  eol_approaching_hosts?: number
+  eol_approaching_targets?: number
   new_last_7d: number
   scans_24h: number
   last_scan: string
@@ -228,6 +240,9 @@ export interface HostRow extends Counts {
   status: HostStatus
   targets: number
   score: number
+  eol?: EOLInfo
+  eol_targets?: number
+  eol_approaching_targets?: number
 }
 
 // One image running somewhere: a repository and tag at one digest, across
@@ -279,6 +294,7 @@ export interface TargetRow extends Counts {
   last_scanned: string
   retired_at: string
   has_sbom?: boolean
+  eol?: EOLInfo
 }
 
 export interface GroupRow extends Counts {
@@ -432,6 +448,11 @@ export interface SystemInfo {
     enabled: boolean
     mode: string // "off" | "bearer"
     dedicated_token: boolean
+  }
+  eol?: {
+    enabled: boolean
+    fetched_at: string
+    cycles: number
   }
 }
 

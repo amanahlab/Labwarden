@@ -397,4 +397,18 @@ CREATE TABLE target_packages (
 ) WITHOUT ROWID;
 CREATE INDEX target_packages_name ON target_packages(name, version, type, target_id);
 `,
+	// 13: cached operating system support cycles, including unknown EOL status.
+	`
+CREATE TABLE eol_cycles (
+  product    TEXT NOT NULL,
+  cycle      TEXT NOT NULL,
+  is_eol     INTEGER,
+  eol_from   TEXT NOT NULL DEFAULT '',
+  eoas_from  TEXT NOT NULL DEFAULT '',
+  is_lts     INTEGER NOT NULL DEFAULT 0,
+  latest     TEXT NOT NULL DEFAULT '',
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (product, cycle)
+) WITHOUT ROWID;
+`,
 }

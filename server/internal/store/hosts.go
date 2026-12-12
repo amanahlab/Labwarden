@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/amanahlab/labwarden/server/internal/eol"
 )
 
 // staleAfterSec is the fallback silence threshold for hosts that never
@@ -32,22 +34,25 @@ type Counts struct {
 }
 
 type HostRow struct {
-	ID            int64  `json:"id"`
-	Name          string `json:"name"`
-	Kind          string `json:"kind"`
-	Group         string `json:"group"`
-	OS            string `json:"os"`
-	Arch          string `json:"arch"`
-	IP            string `json:"ip"`
-	AgentVersion  string `json:"agent_version"`
-	Notes         string `json:"notes"`
-	IntervalSec   int    `json:"interval_sec"`
-	FirstSeen     string `json:"first_seen"`
-	LastSeen      string `json:"last_seen"`
-	LastRunStatus string `json:"last_run_status"`
-	Status        string `json:"status"`
-	Targets       int    `json:"targets"`
-	Score         int    `json:"score"`
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	Kind          string    `json:"kind"`
+	Group         string    `json:"group"`
+	OS            string    `json:"os"`
+	Arch          string    `json:"arch"`
+	IP            string    `json:"ip"`
+	AgentVersion  string    `json:"agent_version"`
+	Notes         string    `json:"notes"`
+	IntervalSec   int       `json:"interval_sec"`
+	FirstSeen     string    `json:"first_seen"`
+	LastSeen      string    `json:"last_seen"`
+	LastRunStatus string    `json:"last_run_status"`
+	Status        string    `json:"status"`
+	Targets               int       `json:"targets"`
+	Score                 int       `json:"score"`
+	EOL                   *eol.Info `json:"eol,omitempty"`
+	EOLTargets            int       `json:"eol_targets,omitempty"`
+	EOLApproachingTargets int       `json:"eol_approaching_targets,omitempty"`
 	Counts
 }
 
@@ -79,10 +84,19 @@ type HostFilter struct {
 	Group  string
 	Kind   string
 	Status string
+	EOL    string
 }
 
 func (s *Store) ListHosts(ctx context.Context, f HostFilter, p Page) (*List[HostRow], error) {
 	p.norm()
+	idx, err := s.eolIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	targetEOL, err := s.hostTargetEOLCounts(ctx, idx)
+	if err != nil {
+		return nil, err
+	}
 	var w where
 	if f.Q != "" {
 		w.add(`(h.name LIKE ? ESCAPE '\' OR h.ip LIKE ? ESCAPE '\' OR h.os LIKE ? ESCAPE '\' OR h.grp LIKE ? ESCAPE '\')`,
@@ -99,14 +113,18 @@ func (s *Store) ListHosts(ctx context.Context, f HostFilter, p Page) (*List[Host
 	}
 	from := ` FROM hosts h LEFT JOIN (` + hostCountsSQL + `) c ON c.host_id = h.id` + w.sql()
 	out := &List[HostRow]{Items: []HostRow{}, Page: p.Page, Size: p.Size}
-	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*)`+from, w.args...).Scan(&out.Total); err != nil {
-		return nil, err
+	limit := ""
+	if f.EOL == "" {
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*)`+from, w.args...).Scan(&out.Total); err != nil {
+			return nil, err
+		}
+		limit = p.limit()
 	}
 	q := `SELECT h.id, h.name, h.kind, h.grp, h.os, h.arch, h.ip, h.agent_version, h.notes, h.interval_sec, h.first_seen, h.last_seen,
 		h.last_run_status, ` + hostStatusSQL + ` AS status,
 		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL) AS targets, ` + scoreSQL + `,
 		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0)` +
-		from + p.orderBy(hostSorts, "score", "h.name") + p.limit()
+		from + p.orderBy(hostSorts, "score", "h.name") + limit
 	rows, err := s.r.QueryContext(ctx, q, w.args...)
 	if err != nil {
 		return nil, err
@@ -116,6 +134,19 @@ func (s *Store) ListHosts(ctx context.Context, f HostFilter, p Page) (*List[Host
 		r, err := scanHost(rows)
 		if err != nil {
 			return nil, err
+		}
+		r.EOL = idx.host(r.Kind, r.OS)
+		tc := targetEOL[r.ID]
+		r.EOLTargets, r.EOLApproachingTargets = tc[0], tc[1]
+		if f.EOL != "" {
+			// Count and paginate after matching, keeping only the requested page.
+			if !matchesHostEOL(r.EOL, r.EOLTargets, r.EOLApproachingTargets, f.EOL) {
+				continue
+			}
+			out.Total++
+			if (out.Total-1)/p.Size != p.Page-1 {
+				continue
+			}
 		}
 		out.Items = append(out.Items, *r)
 	}
@@ -138,7 +169,20 @@ func (s *Store) GetHost(ctx context.Context, id int64) (*HostRow, error) {
 		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL), `+scoreSQL+`,
 		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0)
 		FROM hosts h LEFT JOIN (`+hostCountsSQL+`) c ON c.host_id = h.id WHERE h.id=?`, id)
-	return scanHost(row)
+	h, err := scanHost(row)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := s.eolIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h.EOL = idx.host(h.Kind, h.OS)
+	if targetEOL, err := s.hostTargetEOLCounts(ctx, idx); err == nil {
+		tc := targetEOL[h.ID]
+		h.EOLTargets, h.EOLApproachingTargets = tc[0], tc[1]
+	}
+	return h, nil
 }
 
 func (s *Store) UpdateHost(ctx context.Context, id int64, group, notes *string) error {
@@ -197,18 +241,23 @@ func (s *Store) DeleteHost(ctx context.Context, id int64) error {
 }
 
 type TargetRow struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Distro      string `json:"distro"`
-	FirstSeen   string `json:"first_seen"`
-	LastScanned string `json:"last_scanned"`
-	RetiredAt   string `json:"retired_at"`
-	HasSBOM     bool   `json:"has_sbom"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Type        string    `json:"type"`
+	Distro      string    `json:"distro"`
+	FirstSeen   string    `json:"first_seen"`
+	LastScanned string    `json:"last_scanned"`
+	RetiredAt   string    `json:"retired_at"`
+	HasSBOM     bool      `json:"has_sbom"`
+	EOL         *eol.Info `json:"eol,omitempty"`
 	Counts
 }
 
 func (s *Store) HostTargets(ctx context.Context, hostID int64) ([]TargetRow, error) {
+	idx, err := s.eolIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.r.QueryContext(ctx, `SELECT t.id, t.name, t.type, t.distro, t.first_seen, t.last_scanned, COALESCE(t.retired_at,''),
 		COALESCE(SUM(cf.severity='Critical'),0), COALESCE(SUM(cf.severity='High'),0), COALESCE(SUM(cf.severity='Medium'),0),
 		COALESCE(SUM(cf.severity='Low'),0), COALESCE(SUM(cf.severity='Negligible'),0), COALESCE(SUM(cf.severity='Unknown'),0),
@@ -227,6 +276,7 @@ func (s *Store) HostTargets(ctx context.Context, hostID int64) ([]TargetRow, err
 			&r.Critical, &r.High, &r.Medium, &r.Low, &r.Negligible, &r.Unknown, &r.Total, &r.Fixable, &r.HasSBOM); err != nil {
 			return nil, err
 		}
+		r.EOL = idx.lookup(eol.NormalizeDistro(r.Distro))
 		out = append(out, r)
 	}
 	return out, rows.Err()

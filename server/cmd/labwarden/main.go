@@ -18,6 +18,7 @@ import (
 
 	"github.com/amanahlab/labwarden/agent"
 	"github.com/amanahlab/labwarden/server/internal/api"
+	"github.com/amanahlab/labwarden/server/internal/eol"
 	"github.com/amanahlab/labwarden/server/internal/jobs"
 	"github.com/amanahlab/labwarden/server/internal/notify"
 	"github.com/amanahlab/labwarden/server/internal/registry"
@@ -108,6 +109,18 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	fetcher, err := eol.NewFetcher()
+	if err != nil {
+		return err
+	}
+	cycles, err := eol.Embedded()
+	if err != nil {
+		return err
+	}
+	if err := st.SeedEOLCycles(ctx, cycles); err != nil {
+		return err
+	}
+
 	if tok := os.Getenv("LABWARDEN_INGEST_TOKEN"); tok != "" {
 		if err := st.ImportToken(ctx, "bootstrap (LABWARDEN_INGEST_TOKEN)", tok); err != nil {
 			return err
@@ -184,7 +197,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	q, err := jobs.Open(ctx, jobs.Config{
+	jobConfig := jobs.Config{
 		Path:         filepath.Join(dataDir, "queue.db"),
 		ScanWorkers:  workers,
 		Scheduler:    env("LABWARDEN_SCHEDULER", "true") == "true",
@@ -198,7 +211,11 @@ func run(log *slog.Logger) error {
 		ImageCheckEvery: checkEvery,
 
 		Notifier: nt,
-	}, st, sc, log)
+	}
+	if fetcher != nil {
+		jobConfig.FetchEOL = fetcher.Fetch
+	}
+	q, err := jobs.Open(ctx, jobConfig, st, sc, log)
 	if err != nil {
 		return err
 	}

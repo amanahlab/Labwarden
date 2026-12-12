@@ -9,6 +9,7 @@ import { useParamsState } from "@/lib/useParamsState"
 import {
   DataTable,
   Empty,
+  EolBadge,
   ErrorBox,
   FilterBar,
   Header,
@@ -31,13 +32,13 @@ import { useCurrentAgentVersion } from "@/lib/agentVersion"
 import { KIND_LABEL } from "@/lib/options"
 
 const DEFAULTS = { view: "list", sort: "score", order: "desc", size: "25" }
-const FILTER_KEYS = ["q", "group", "kind", "status"]
+const FILTER_KEYS = ["q", "group", "kind", "status", "eol"]
 
 export function HostsPage() {
   const ps = useParamsState(DEFAULTS)
   const view = ps.get("view")
   const grouped = view !== "list"
-  const filters = { q: ps.get("q"), group: ps.get("group"), kind: ps.get("kind"), status: ps.get("status") }
+  const filters = { q: ps.get("q"), group: ps.get("group"), kind: ps.get("kind"), status: ps.get("status"), eol: ps.get("eol") }
   const params = grouped
     ? { ...filters, page: 1, size: 500, sort: ps.sort, order: ps.order }
     : { ...filters, page: ps.page, size: ps.size, sort: ps.sort, order: ps.order }
@@ -81,6 +82,17 @@ export function HostsPage() {
             ["failing", "Failing"],
           ]}
           placeholder="Any health"
+        />
+        <Select
+          label="OS support"
+          value={filters.eol}
+          onChange={(v) => ps.set({ eol: v })}
+          options={[
+            ["eol", "End of life"],
+            ["approaching", "Approaching EOL"],
+            ["any", "EOL or approaching"],
+          ]}
+          placeholder="Any OS support"
         />
         <ClearFilters show={hasFilters} onClear={() => ps.set(Object.fromEntries(FILTER_KEYS.map((k) => [k, null])))} />
       </FilterBar>
@@ -148,6 +160,25 @@ function HostTable({ ps, hosts, loading, compact }: { ps: PS; hosts?: HostRow[];
             <Table.Cell>
               <HStack gap="2" wrap="wrap">
                 <HostStatusBadge status={h.status} />
+                <EolBadge eol={h.eol} />
+                {(h.eol_targets ?? 0) > 0 && (
+                  <Tooltip content="Active scan targets on this host running an end-of-life distribution">
+                    <Badge asChild colorPalette="red" variant="subtle" size="sm">
+                      <Link to={`/hosts/${h.id}?tab=targets`}>
+                        {num(h.eol_targets ?? 0)} EOL target{h.eol_targets === 1 ? "" : "s"}
+                      </Link>
+                    </Badge>
+                  </Tooltip>
+                )}
+                {(h.eol_targets ?? 0) === 0 && (h.eol_approaching_targets ?? 0) > 0 && (
+                  <Tooltip content="Active scan targets on this host approaching end of life">
+                    <Badge asChild colorPalette="yellow" variant="subtle" size="sm">
+                      <Link to={`/hosts/${h.id}?tab=targets`}>
+                        {num(h.eol_approaching_targets ?? 0)} target{h.eol_approaching_targets === 1 ? "" : "s"} EOL soon
+                      </Link>
+                    </Badge>
+                  </Tooltip>
+                )}
                 <AgentOutdatedBadge version={h.agent_version} kind={h.kind} current={agentVersion} />
               </HStack>
             </Table.Cell>
