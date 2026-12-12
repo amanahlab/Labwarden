@@ -204,6 +204,20 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if _, err := tx.ExecContext(ctx, `UPDATE targets SET latest_scan_id=? WHERE id=?`, scanID, targetID); err != nil {
 		return nil, err
 	}
+	// Link running containers to this target: the agent names an image
+	// target after the container's ref (Config.Image), or the 12-char
+	// image_id prefix when started from a bare ID. Sibling containers
+	// sharing the scanned image_id (deduplicated to one scan by the agent)
+	// point at the same target.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE container_images SET target_id = ?
+		WHERE host_id = ? AND (
+		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
+		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
+		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
+		targetID, hostID, targetName, targetName, hostID, targetName, targetName); err != nil {
+		return nil, fmt.Errorf("link container images: %w", err)
+	}
 	// Only the latest two scans per target keep their findings (current + diff base).
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM findings WHERE scan_id IN (
@@ -298,6 +312,13 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
+			// Containers still running under a retired target's image lose
+			// their findings link.
+			if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
+				WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
+				hostID, hostID); err != nil {
+				return 0, err
+			}
 			if err := refreshDaily(ctx, tx); err != nil {
 				return 0, err
 			}

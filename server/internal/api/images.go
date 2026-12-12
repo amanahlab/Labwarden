@@ -86,7 +86,14 @@ func buildTime(s string) string {
 
 func (s *Server) listImages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := store.ImageFilter{Q: strings.TrimSpace(q.Get("q")), HostID: qInt64(r, "host"), Registry: q.Get("registry")}
+	f := store.ImageFilter{
+		Q:          strings.TrimSpace(q.Get("q")),
+		HostID:     qInt64(r, "host"),
+		Registry:   q.Get("registry"),
+		Vulnerable: q.Get("vulnerable") == "true",
+		KEV:        q.Get("kev") == "true",
+		Severity:   qList(r, "severity"),
+	}
 	if st := q.Get("status"); slices.Contains(store.ImageStatuses, st) {
 		f.Status = st
 	}

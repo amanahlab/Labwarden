@@ -1,5 +1,5 @@
 import { Button, HStack, Text } from "@chakra-ui/react"
-import { LuX } from "react-icons/lu"
+import { LuShieldAlert, LuX } from "react-icons/lu"
 import { SEVERITIES, type Severity } from "@/lib/api"
 import { KevMark, SevDot } from "@/components/common"
 
@@ -33,6 +33,14 @@ export function KevToggle({ value, onChange }: { value: boolean; onChange: (v: b
   return (
     <Button size="xs" variant={value ? "solid" : "outline"} colorPalette="gray" bg={value ? undefined : "surface"} aria-pressed={value} onClick={() => onChange(!value)}>
       <KevMark /> Known exploited
+    </Button>
+  )
+}
+
+export function VulnerableToggle({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <Button size="xs" variant={value ? "solid" : "outline"} colorPalette="gray" bg={value ? undefined : "surface"} aria-pressed={value} onClick={() => onChange(!value)}>
+      <LuShieldAlert /> Vulnerable only
     </Button>
   )
 }

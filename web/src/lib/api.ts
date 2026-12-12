@@ -170,9 +170,10 @@ export interface ImageHost {
   id: number
   name: string
   containers: string[]
+  target_id?: number
 }
 
-export interface ImageRow {
+export interface ImageRow extends Counts {
   name: string
   repository: string
   registry: string
@@ -187,6 +188,10 @@ export interface ImageRow {
   containers: number
   first_seen: string
   last_seen: string
+  target_id: number
+  vulns: number
+  kev: number
+  score: number
   // The last upstream check; empty for local and pinned images.
   upstream_digest: string
   drift: boolean // the tag points at another build upstream
