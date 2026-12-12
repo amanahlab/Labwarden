@@ -50,7 +50,7 @@ services:
   labwarden-agent:
     # Release tag + multi-arch index digest. The Settings snippet always has
     # the one that matches your dashboard.
-    image: ghcr.io/amanahlab/labwarden-agent:0.4.0@sha256:9d5f21ef1550e0c0b8446d99692a0cef9f845bc6a57905ab1668c0f26e527bd3
+    image: ghcr.io/amanahlab/labwarden-agent:0.5.0@sha256:f0d986f650086000ac36bfb198f3382a9731033d8eb82a8162347669c4000184
     restart: unless-stopped
     depends_on: [docker-proxy]
     read_only: true
