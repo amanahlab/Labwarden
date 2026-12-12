@@ -108,11 +108,15 @@ export function KevMark() {
   )
 }
 
-export function KevBadge() {
+export function KevBadge({ count }: { count?: number } = {}) {
+  const label = count && count > 1 ? `KEV ${num(count)}` : "KEV"
+  const tip = count
+    ? `${num(count)} finding${count === 1 ? "" : "s"} in CISA Known Exploited Vulnerabilities`
+    : "Listed in CISA Known Exploited Vulnerabilities"
   return (
-    <Tooltip content="Listed in CISA Known Exploited Vulnerabilities">
-      <Badge colorPalette="gray" variant="solid" size="sm" gap="1">
-        <KevMark /> KEV
+    <Tooltip content={tip}>
+      <Badge colorPalette="gray" variant="solid" size="sm" gap="1" fontVariantNumeric="tabular-nums">
+        <KevMark /> {label}
       </Badge>
     </Tooltip>
   )

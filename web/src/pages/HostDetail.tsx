@@ -22,13 +22,15 @@ import {
   Text,
   Textarea,
 } from "@chakra-ui/react"
-import { LuKeyRound, LuPencil, LuTrash2 } from "react-icons/lu"
-import { api, type EventRow, type FindingRow, type HostRow, type List, type ScanRow, type TargetRow } from "@/lib/api"
+import { LuContainer, LuKeyRound, LuPencil, LuTrash2 } from "react-icons/lu"
+import { api, type EventRow, type FindingRow, type HostRow, type ImageRow, type List, type ScanRow, type TargetRow } from "@/lib/api"
 import { ago, dateTime, interval, num } from "@/lib/format"
 import { useParamsState } from "@/lib/useParamsState"
 import { useSheet } from "@/lib/useSheet"
-import { DataTable, ErrorBox, FilterBar, Header, HostStatusBadge, Pager, Panel, SearchInput, Select, SeverityCounts } from "@/components/common"
-import { ClearFilters, KevToggle, SeverityChips } from "@/components/filters"
+import { DataTable, Empty, ErrorBox, FilterBar, Header, HostStatusBadge, LoadingRows, Mono, Pager, Panel, SearchInput, Select, SeverityCounts, SortHeader } from "@/components/common"
+import { ClearFilters, KevToggle, SeverityChips, VulnerableToggle } from "@/components/filters"
+import { BuiltCell, DigestCell, ImageFindingsCell, NewestCell, StatusCell } from "@/components/images"
+import { IMAGE_STATUS_OPTIONS, imageRowKey } from "@/lib/images"
 import { FindingTable } from "@/pages/Vulnerabilities"
 import { KindTag } from "@/components/KindTag"
 import { AgentOutdatedBadge } from "@/components/AgentOutdated"
@@ -39,6 +41,7 @@ import { ScanDiffSheet } from "@/components/ScanDiffSheet"
 import { SeverityDonut } from "@/components/charts"
 import { Sheet, SheetBody, SheetFooter } from "@/components/Sheet"
 import { toaster } from "@/components/ui/toaster"
+import { Tooltip } from "@/components/ui/tooltip"
 
 interface HostResponse {
   host: HostRow
@@ -52,6 +55,11 @@ export function HostDetailPage() {
   const ps = useParamsState(DEFAULTS)
   const tab = ps.get("tab")
   const q = useQuery({ queryKey: ["host", id], queryFn: () => api.get<HostResponse>(`/hosts/${id}`) })
+  const imagesCountQuery = useQuery({
+    queryKey: ["images", "host-count", id],
+    queryFn: () => api.get<List<ImageRow>>("/images", { host: id, page: 1, size: 1 }),
+    enabled: Boolean(id),
+  })
   const agentVersion = useCurrentAgentVersion()
 
   if (q.error) return <ErrorBox error={q.error} />
@@ -59,6 +67,8 @@ export function HostDetailPage() {
   const { host: h, targets } = q.data
   const active = targets.filter((t) => !t.retired_at)
   const outdated = agentOutdated(h.agent_version, agentVersion)
+  const imagesCount = imagesCountQuery.data?.total ?? 0
+  const showImagesTab = h.kind === "docker" || imagesCount > 0
 
   return (
     <>
@@ -154,9 +164,17 @@ export function HostDetailPage() {
         </Panel>
       </SimpleGrid>
 
-      <Tabs.Root value={tab} onValueChange={(e) => ps.set({ tab: e.value, sort: null, order: null, q: null, severity: null, fix: null, kev: null, status: null })} variant="line" lazyMount>
+      <Tabs.Root
+        value={tab}
+        onValueChange={(e) =>
+          ps.set({ tab: e.value, sort: null, order: null, q: null, severity: null, fix: null, kev: null, status: null, vulnerable: null, image_status: null })
+        }
+        variant="line"
+        lazyMount
+      >
         <Tabs.List mb="4">
           <Tabs.Trigger value="findings">Findings ({num(h.total)})</Tabs.Trigger>
+          {showImagesTab && <Tabs.Trigger value="images">Images ({num(imagesCount)})</Tabs.Trigger>}
           <Tabs.Trigger value="targets">Targets ({active.length})</Tabs.Trigger>
           <Tabs.Trigger value="scans">Scan history</Tabs.Trigger>
           <Tabs.Trigger value="logs">Logs</Tabs.Trigger>
@@ -164,6 +182,11 @@ export function HostDetailPage() {
         <Tabs.Content value="findings">
           <HostFindings hostId={h.id} ps={ps} />
         </Tabs.Content>
+        {showImagesTab && (
+          <Tabs.Content value="images">
+            <HostImages hostId={h.id} ps={ps} />
+          </Tabs.Content>
+        )}
         <Tabs.Content value="targets">
           <TargetsTable targets={targets} hostId={h.id} />
         </Tabs.Content>
@@ -197,6 +220,129 @@ function HostFindings({ hostId, ps }: { hostId: number; ps: PS }) {
       </FilterBar>
       {q.error && <ErrorBox error={q.error} />}
       <FindingTable ps={ps} data={q.data} loading={q.isPending} hideHost />
+      <Pager total={q.data?.total ?? 0} page={ps.page} size={ps.size} onPage={(p) => ps.set({ page: p })} onSize={(s) => ps.set({ size: s })} />
+    </>
+  )
+}
+
+const HOST_IMAGE_FILTER_KEYS = ["q", "severity", "kev", "vulnerable", "image_status"]
+const HOST_IMAGE_COLS = 7
+
+function HostImages({ hostId, ps }: { hostId: number; ps: PS }) {
+  const filters = {
+    q: ps.get("q"),
+    severity: ps.getList("severity"),
+    kev: ps.get("kev") === "true",
+    vulnerable: ps.get("vulnerable") === "true",
+    image_status: ps.get("image_status"),
+  }
+  const params = {
+    host: hostId,
+    q: filters.q,
+    severity: filters.severity,
+    kev: filters.kev,
+    vulnerable: filters.vulnerable,
+    status: filters.image_status,
+    page: ps.page,
+    size: ps.size,
+    sort: ps.sort,
+    order: ps.order,
+  }
+  const q = useQuery({
+    queryKey: ["images", params],
+    queryFn: () => api.get<List<ImageRow>>("/images", params),
+    placeholderData: keepPreviousData,
+  })
+  const hasFilters = HOST_IMAGE_FILTER_KEYS.some((k) => ps.sp.has(k))
+  const sh = { sort: ps.sort, order: ps.order, onSort: ps.toggleSort }
+  const rows = q.data?.items
+
+  return (
+    <>
+      <FilterBar>
+        <SearchInput value={filters.q} onChange={(v) => ps.set({ q: v })} placeholder="Image, tag, container…" />
+        <SeverityChips value={filters.severity} onChange={(v) => ps.set({ severity: v })} />
+        <KevToggle value={filters.kev} onChange={(v) => ps.set({ kev: v ? "true" : null })} />
+        <VulnerableToggle value={filters.vulnerable} onChange={(v) => ps.set({ vulnerable: v ? "true" : null })} />
+        <Select label="Status" value={filters.image_status} onChange={(v) => ps.set({ image_status: v })} options={IMAGE_STATUS_OPTIONS} placeholder="Any status" />
+        <ClearFilters show={hasFilters} onClear={() => ps.set(Object.fromEntries(HOST_IMAGE_FILTER_KEYS.map((k) => [k, null])))} />
+      </FilterBar>
+      {q.error && <ErrorBox error={q.error} />}
+      <DataTable minW="6xl">
+        <Table.Header>
+          <Table.Row>
+            <SortHeader label="Image" k="name" {...sh} />
+            <SortHeader label="Tag" k="tag" {...sh} />
+            <Header>Digest</Header>
+            <SortHeader label="Findings" k="severity" {...sh} />
+            <SortHeader label="Status" k="status" {...sh} />
+            <Header>Newest</Header>
+            <SortHeader label="Built" k="created" {...sh} />
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {q.isPending && <LoadingRows cols={HOST_IMAGE_COLS} />}
+          {rows?.map((r) => {
+            const hostEntry = r.hosts.find((h) => h.id === hostId) ?? r.hosts[0]
+            const containers = hostEntry?.containers ?? []
+            return (
+              <Table.Row key={imageRowKey(r)}>
+                <Table.Cell>
+                  <Stack gap="0" minW="0">
+                    <Tooltip content={r.repository || r.name}>
+                      <Text fontWeight="semibold" truncate maxW="60">
+                        {r.name}
+                      </Text>
+                    </Tooltip>
+                    {containers.length > 0 ? (
+                      <Tooltip content={containers.join(", ")}>
+                        <Text textStyle="xs" color="fg.muted" truncate maxW="60">
+                          {containers.join(", ")}
+                        </Text>
+                      </Tooltip>
+                    ) : (
+                      <Text textStyle="xs" color="fg.muted">
+                        {num(r.containers)} container{r.containers === 1 ? "" : "s"}
+                      </Text>
+                    )}
+                  </Stack>
+                </Table.Cell>
+                <Table.Cell>{r.tag ? <Mono>{r.tag}</Mono> : <Text color="fg.muted">—</Text>}</Table.Cell>
+                <Table.Cell>
+                  <DigestCell row={r} />
+                </Table.Cell>
+                <Table.Cell>
+                  <ImageFindingsCell row={r} hostId={hostId} />
+                </Table.Cell>
+                <Table.Cell>
+                  <StatusCell row={r} />
+                </Table.Cell>
+                <Table.Cell>
+                  <NewestCell row={r} />
+                </Table.Cell>
+                <Table.Cell color="fg.muted" whiteSpace="nowrap">
+                  <BuiltCell row={r} />
+                </Table.Cell>
+              </Table.Row>
+            )
+          })}
+          {rows && rows.length === 0 && (
+            <Table.Row>
+              <Table.Cell colSpan={HOST_IMAGE_COLS}>
+                {hasFilters ? (
+                  <Empty icon={<LuContainer />} title="No images match" description="Loosen the filters." />
+                ) : (
+                  <Empty
+                    icon={<LuContainer />}
+                    title="No running containers reported"
+                    description="Docker agents from version 3.1 list their running containers at the end of each run."
+                  />
+                )}
+              </Table.Cell>
+            </Table.Row>
+          )}
+        </Table.Body>
+      </DataTable>
       <Pager total={q.data?.total ?? 0} page={ps.page} size={ps.size} onPage={(p) => ps.set({ page: p })} onSize={(s) => ps.set({ size: s })} />
     </>
   )

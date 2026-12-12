@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -84,6 +85,74 @@ func TestRunReportsRunningImages(t *testing.T) {
 	if list.Total != 0 {
 		t.Errorf("empty list kept %d images", list.Total)
 	}
+}
+
+func TestImageFindingsFieldsFiltersSorts(t *testing.T) {
+	ts, st := newTestServer(t)
+	cred := enroll(t, st, "docker-1")
+	// A scan target named after the container's ref links the image row.
+	ingestFixture(t, st, "docker-1", "nginx:1.27")
+	images := fmt.Sprintf(`[
+		{"container":"/web","ref":"nginx:1.27","image_id":"%[1]s","repo_digests":["nginx@%[2]s"]},
+		{"container":"/other","ref":"redis:7","image_id":"%[3]s","repo_digests":["redis@%[4]s"]}
+	]`, imgA, imgB, "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64))
+	// The run's target list keeps "nginx:1.27" active; an empty list would
+	// retire it before the containers link.
+	body := `{"host":"docker-1","kind":"docker","run_id":"r1","status":"ok","targets":["nginx:1.27"],"images":` + images + `}`
+	if code, out := postAgent(t, ts, cred, "/api/v1/ingest/run", body); code != http.StatusAccepted {
+		t.Fatalf("run with images: status %d, %v", code, out)
+	}
+
+	c := login(t, ts, testPassword)
+	var list store.List[store.ImageRow]
+	if code := getJSON(t, c, ts.URL+"/api/v1/images?sort=name&order=asc", &list); code != http.StatusOK || list.Total != 2 {
+		t.Fatalf("list: status %d total %d", code, list.Total)
+	}
+	var web store.ImageRow
+	for _, r := range list.Items {
+		if r.Name == "nginx" {
+			web = r
+		}
+	}
+	if web.TargetID == 0 || web.Total == 0 || web.Vulns == 0 || web.Score == 0 ||
+		web.Vulns > web.Total || web.Hosts[0].TargetID != web.TargetID {
+		t.Errorf("web findings = %+v", web)
+	}
+	var scans store.List[store.ScanRow]
+	getJSON(t, c, ts.URL+"/api/v1/scans", &scans)
+	if scans.Items[0].Total != web.Total {
+		t.Errorf("image total %d != scan total %d", web.Total, scans.Items[0].Total)
+	}
+
+	var filtered store.List[store.ImageRow]
+	getJSON(t, c, ts.URL+"/api/v1/images?vulnerable=true", &filtered)
+	if filtered.Total != 1 || filtered.Items[0].Name != "nginx" {
+		t.Errorf("vulnerable=true: %+v", filtered)
+	}
+	getJSON(t, c, ts.URL+"/api/v1/images?kev=true", &filtered)
+	if filtered.Total != 0 {
+		t.Errorf("kev=true: total %d, want 0", filtered.Total)
+	}
+	getJSON(t, c, ts.URL+"/api/v1/images?severity=Critical,High", &filtered)
+	if filtered.Total != 1 || filtered.Items[0].Name != "nginx" {
+		t.Errorf("severity filter: %+v", filtered)
+	}
+	getJSON(t, c, ts.URL+"/api/v1/images?severity=Low", &filtered)
+	if filtered.Total != 1 {
+		t.Errorf("severity=Low: total %d, want 1 (app-dir fixture has Low findings)", filtered.Total)
+	}
+
+	for _, sort := range []string{"severity", "vulns", "kev", "findings"} {
+		var sorted store.List[store.ImageRow]
+		if code := getJSON(t, c, ts.URL+"/api/v1/images?sort="+sort, &sorted); code != http.StatusOK {
+			t.Fatalf("sort %s: status %d", sort, code)
+		}
+		if sorted.Items[0].Name != "nginx" {
+			t.Errorf("sort %s: first = %s, want nginx (the vulnerable image)", sort, sorted.Items[0].Name)
+		}
+	}
+	// Unknown sort keys never reach SQL.
+	getJSON(t, c, ts.URL+"/api/v1/images?sort="+url.QueryEscape("1;DROP TABLE hosts"), &list)
 }
 
 func TestRunImagesLimits(t *testing.T) {

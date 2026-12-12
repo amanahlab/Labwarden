@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/amanahlab/labwarden/server/internal/grype"
 	"github.com/amanahlab/labwarden/server/internal/registry"
 )
 
@@ -193,6 +194,255 @@ func TestImageCheckHistoryAndListing(t *testing.T) {
 	var left int
 	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM image_upstream_digests WHERE repository <> ?`, nginx).Scan(&left); err != nil || left != 0 {
 		t.Errorf("history left after prune: %d, %v", left, err)
+	}
+}
+
+// imageCounts derives the severity/count fields an image row should show
+// from a report's normalized findings.
+func imageCounts(rep *grype.Report) (c Counts, vulns, kev int) {
+	seen := map[string]bool{}
+	seenKEV := map[string]bool{}
+	for _, f := range mustFindings(rep) {
+		c.Total++
+		switch f.Severity {
+		case "Critical":
+			c.Critical++
+		case "High":
+			c.High++
+		case "Medium":
+			c.Medium++
+		case "Low":
+			c.Low++
+		case "Negligible":
+			c.Negligible++
+		default:
+			c.Unknown++
+		}
+		if f.FixState == "fixed" {
+			c.Fixable++
+		}
+		seen[f.VulnID] = true
+		if f.KEV {
+			seenKEV[f.VulnID] = true
+		}
+	}
+	return c, len(seen), len(seenKEV)
+}
+
+func checkImageCounts(t *testing.T, r ImageRow, c Counts, vulns, kev int) {
+	t.Helper()
+	if r.Counts != c || r.Vulns != vulns || r.KEV != kev {
+		t.Errorf("%s: counts %+v vulns %d kev %d, want %+v vulns %d kev %d", r.Name, r.Counts, r.Vulns, r.KEV, c, vulns, kev)
+	}
+	want := c.Critical*100 + c.High*20 + c.Medium*5 + c.Low + kev*50
+	if r.Score != want {
+		t.Errorf("%s: score %d, want %d", r.Name, r.Score, want)
+	}
+}
+
+// Containers link to their image's scan target whether the container list
+// arrives before or after the report, and the findings show on the image
+// row once, however many containers or hosts run the digest.
+func TestImageTargetLinkingAndCounts(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	img := fixture(t, "alpine312.json")
+	want, wantVulns, wantKEV := imageCounts(img)
+	id := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	const repo = "docker.io/library/nginx"
+
+	// Case 1, report first: a tagged ref links when the container list lands.
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Target: "nginx:1.27"}, img); err != nil {
+		t.Fatal(err)
+	}
+	web := ContainerImage{Container: "web", Ref: "nginx:1.27", Registry: "docker.io", Repository: repo, Tag: "1.27",
+		ImageID: id("1"), RepoDigest: id("a")}
+	if err := s.ReplaceHostImages(ctx, "vm-1", []ContainerImage{web}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 2: pinned ref (its name is the whole Config.Image string).
+	pinnedRef := "nginx@sha256:" + strings.Repeat("c", 64)
+	pinned := ContainerImage{Container: "proxy", Ref: pinnedRef, Registry: "docker.io", Repository: repo,
+		PinnedDigest: id("c"), ImageID: id("3"), RepoDigest: id("c")}
+
+	// Case 3: a bare image ID links to the 12-char truncated target name.
+	byID := ContainerImage{Container: "by-id", Ref: id("4"), ImageID: id("4")}
+
+	// Case 4: a local build (no repo digest) still links by its ref name.
+	local := ContainerImage{Container: "app", Ref: "myapp:latest", Registry: "docker.io", Repository: "docker.io/library/myapp",
+		Tag: "latest", ImageID: id("5")}
+
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-1", Kind: "docker", Target: pinnedRef}, img); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-1", Kind: "docker", Target: shortID(id("4"))}, img); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-1", Kind: "docker", Target: "myapp:latest"}, img); err != nil {
+		t.Fatal(err)
+	}
+	// Case 5: two containers share one image_id under different spellings of
+	// the same ref; the agent scans one target (named "nginx:1.27").
+	twinA := ContainerImage{Container: "twin-a", Ref: "nginx:1.27", Registry: "docker.io", Repository: repo, Tag: "1.27",
+		ImageID: id("6"), RepoDigest: id("b")}
+	twinB := ContainerImage{Container: "twin-b", Ref: "docker.io/library/nginx:1.27", Registry: "docker.io", Repository: repo,
+		Tag: "1.27", ImageID: id("6"), RepoDigest: id("b")}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-1", Kind: "docker", Target: "nginx:1.27"}, img); err != nil {
+		t.Fatal(err)
+	}
+	// Case 1, list first: vm-2 gets the container before its report.
+	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "vm-2", Kind: "vm"}); err != nil {
+		t.Fatal(err)
+	}
+	web2 := web
+	web2.Container = "web-2"
+	if err := s.ReplaceHostImages(ctx, "vm-2", []ContainerImage{web2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-2", Kind: "vm", Target: "nginx:1.27"}, img); err != nil {
+		t.Fatal(err)
+	}
+	// A container with no matching scan target stays unlinked.
+	ghost := ContainerImage{Container: "ghost", Ref: "unscanned:1", Registry: "docker.io",
+		Repository: "docker.io/library/unscanned", Tag: "1", ImageID: id("9")}
+	if err := s.ReplaceHostImages(ctx, "docker-1", []ContainerImage{pinned, byID, local, twinA, twinB, ghost}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Total != 6 {
+		t.Fatalf("total = %d, want 6 groups: %+v", got.Total, got.Items)
+	}
+	byKey := map[string]ImageRow{}
+	for _, r := range got.Items {
+		byKey[r.Name+"/"+r.Tag+"/"+r.Digest] = r
+	}
+	// nginx:1.27 groups by digest: id("a") on vm-1+vm-2, id("b") twins on docker-1.
+	n1 := byKey["nginx/1.27/"+id("a")]
+	if n1.Containers != 2 || len(n1.Hosts) != 2 {
+		t.Fatalf("nginx@a group = %+v", n1)
+	}
+	checkImageCounts(t, n1, want, wantVulns, wantKEV) // two hosts, not doubled
+	for _, h := range n1.Hosts {
+		if h.TargetID == 0 {
+			t.Errorf("host %s has no linked target", h.Name)
+		}
+	}
+	n2 := byKey["nginx/1.27/"+id("b")]
+	if n2.Containers != 2 || len(n2.Hosts) != 1 {
+		t.Fatalf("twin group = %+v", n2)
+	}
+	checkImageCounts(t, n2, want, wantVulns, wantKEV) // two containers, one target
+	if n2.TargetID == 0 || n2.Hosts[0].TargetID != n2.TargetID {
+		t.Errorf("twin target_id = %d / %+v", n2.TargetID, n2.Hosts[0])
+	}
+	var tidA, tidB int64
+	if err := s.r.QueryRowContext(ctx, `SELECT target_id FROM container_images WHERE container='twin-a'`).Scan(&tidA); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT target_id FROM container_images WHERE container='twin-b'`).Scan(&tidB); err != nil {
+		t.Fatal(err)
+	}
+	if tidA == 0 || tidA != tidB {
+		t.Errorf("twin links: a=%d b=%d, want both on the same target", tidA, tidB)
+	}
+
+	p := byKey["nginx//"+id("c")] // pinned: no tag
+	if p.Status != "pinned" || p.TargetID == 0 {
+		t.Fatalf("pinned row = %+v", p)
+	}
+	checkImageCounts(t, p, want, wantVulns, wantKEV)
+
+	b := byKey[shortID(id("4"))+"//"]
+	if b.Name != shortID(id("4")) || b.TargetID == 0 {
+		t.Fatalf("by-id row = %+v", b)
+	}
+	checkImageCounts(t, b, want, wantVulns, wantKEV)
+
+	l := byKey["myapp/latest/"]
+	if l.Status != "local" || l.TargetID == 0 {
+		t.Fatalf("local row = %+v", l)
+	}
+	checkImageCounts(t, l, want, wantVulns, wantKEV)
+
+	// Case 6, per-host view: only that host's linked targets count.
+	h1, err := s.ListImages(ctx, ImageFilter{HostID: n1.Hosts[0].ID}, Page{})
+	if err != nil || h1.Total != 1 {
+		t.Fatalf("host filter = %+v, %v", h1, err)
+	}
+	checkImageCounts(t, h1.Items[0], want, wantVulns, wantKEV)
+
+	// Case 7: retiring the target clears the containers' link.
+	retired, err := s.CompleteRun(ctx, IngestMeta{Host: "vm-1"}, "ok", []string{})
+	if err != nil || retired == 0 {
+		t.Fatalf("retired %d, %v", retired, err)
+	}
+	var nulls int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images WHERE host_id =
+		(SELECT id FROM hosts WHERE name='vm-1') AND target_id IS NULL`).Scan(&nulls); err != nil || nulls != 1 {
+		t.Fatalf("cleared links = %d, %v", nulls, err)
+	}
+	got, _ = s.ListImages(ctx, ImageFilter{HostID: n1.Hosts[0].ID}, Page{})
+	if got.Items[0].Total != 0 || got.Items[0].TargetID != 0 {
+		t.Errorf("retired target still counted: %+v", got.Items[0])
+	}
+
+	// Case 8: filters and sorts on the new metrics. Five groups have
+	// findings; the unlinked "ghost" has none.
+	if v, _ := s.ListImages(ctx, ImageFilter{Vulnerable: true}, Page{}); v.Total != 5 {
+		t.Errorf("vulnerable total = %d, want 5", v.Total)
+	}
+	if v, _ := s.ListImages(ctx, ImageFilter{KEV: true}, Page{}); v.Total != 0 && wantKEV == 0 {
+		t.Errorf("kev filter total = %d, want 0 (fixture has no KEV)", v.Total)
+	}
+	for _, c := range []struct {
+		sev  []string
+		want int
+	}{
+		{[]string{"Critical"}, 5},
+		{[]string{"High", "Medium"}, 5},
+		{[]string{"Bogus"}, 6}, // unknown names are ignored: no filter
+	} {
+		v, err := s.ListImages(ctx, ImageFilter{Severity: c.sev}, Page{})
+		if err != nil || v.Total != c.want {
+			t.Errorf("severity %v: total %d (%v), want %d", c.sev, v.Total, err, c.want)
+		}
+	}
+	if wantKEV == 0 {
+		// Mark one vuln KEV to exercise the filter and sort.
+		fl, err := s.ListFindings(ctx, FindingFilter{}, Page{Size: 1})
+		if err != nil || len(fl.Items) == 0 {
+			t.Fatalf("findings: %v", err)
+		}
+		if _, err := s.w.ExecContext(ctx, `UPDATE findings SET kev=1 WHERE vuln_id=?`, fl.Items[0].VulnID); err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := s.ListImages(ctx, ImageFilter{KEV: true}, Page{}); v.Total != 5 {
+			t.Errorf("kev after flag: total %d, want 5", v.Total)
+		}
+	}
+	for _, sort := range []string{"severity", "vulns", "kev", "findings"} {
+		v, err := s.ListImages(ctx, ImageFilter{}, Page{Sort: sort, Size: 100})
+		if err != nil {
+			t.Fatalf("sort %s: %v", sort, err)
+		}
+		prev := -1
+		for _, r := range v.Items {
+			metric := map[string]int{"severity": r.Score, "vulns": r.Vulns, "kev": r.KEV, "findings": r.Total}[sort]
+			if prev >= 0 && metric > prev {
+				t.Errorf("sort %s not descending: %+v", sort, v.Items)
+			}
+			prev = metric
+		}
+	}
+	// First item under severity sort must be a vulnerable image.
+	v, _ := s.ListImages(ctx, ImageFilter{}, Page{Sort: "severity", Size: 1})
+	if v.Items[0].Score == 0 {
+		t.Errorf("severity sort put a score-0 image first")
 	}
 }
 
