@@ -51,6 +51,7 @@ type NewFinding struct {
 	PkgName    string `json:"package"`
 	PkgVersion string `json:"version"`
 	FixVersion string `json:"fix,omitempty"`
+	FixState   string `json:"fix_state,omitempty"`
 }
 
 // OnIngest registers fn to run after each stored report. Set it before serving.
@@ -132,7 +133,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 				newCount++
 			}
 			fresh = append(fresh, NewFinding{VulnID: f.VulnID, Severity: f.Severity, KEV: f.KEV,
-				PkgName: f.PkgName, PkgVersion: f.PkgVersion, FixVersion: f.FixVersions})
+				PkgName: f.PkgName, PkgVersion: f.PkgVersion, FixVersion: f.FixVersions, FixState: f.FixState})
 		}
 	}
 	fixedCount := 0
@@ -198,6 +199,28 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		if _, err := fstmt.ExecContext(ctx, scanID, f.VulnID, f.Severity, grype.SeverityRank(f.Severity), f.PkgName, f.PkgVersion,
 			f.PkgType, f.PURL, f.Location, f.FixState, f.FixVersions, f.Risk, f.EPSS, b2i(f.KEV), f.CVSSScore, fs); err != nil {
 			return nil, fmt.Errorf("insert finding: %w", err)
+		}
+	}
+
+	// Queue every fresh finding for alerting; the flush job coalesces them.
+	kind := "scan"
+	if m.Rematch {
+		kind = "rematch"
+	}
+	if len(fresh) > 0 {
+		pstmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, kev,
+			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)`)
+		if err != nil {
+			return nil, err
+		}
+		defer pstmt.Close()
+		for _, f := range fresh {
+			if _, err := pstmt.ExecContext(ctx, hostID, m.Host, targetID, targetName, kind, f.VulnID, f.Severity,
+				b2i(f.KEV), f.PkgName, f.PkgVersion, f.FixState, f.FixVersion, ts); err != nil {
+				return nil, fmt.Errorf("queue alert: %w", err)
+			}
 		}
 	}
 

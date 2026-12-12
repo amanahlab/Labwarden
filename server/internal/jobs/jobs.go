@@ -27,6 +27,7 @@ import (
 	"github.com/robfig/cron/v3"
 	_ "modernc.org/sqlite"
 
+	"github.com/amanahlab/labwarden/server/internal/notify"
 	"github.com/amanahlab/labwarden/server/internal/sboms"
 	"github.com/amanahlab/labwarden/server/internal/scanner"
 	"github.com/amanahlab/labwarden/server/internal/store"
@@ -73,6 +74,8 @@ type Config struct {
 
 	ImageChecker    ImageChecker  // nil turns image update checks off
 	ImageCheckEvery time.Duration // how often each running repository is checked (default 24 h)
+
+	Notifier *notify.Notifier // nil turns notification jobs off
 }
 
 // ErrBusy means the server is not taking uploads right now; the agent keeps
@@ -126,6 +129,9 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 	river.AddWorker(workers, &matchSBOMWorker{q: q})
 	river.AddWorker(workers, &imageCheckWorker{q: q})
 	river.AddWorker(workers, &imageCheckAllWorker{q: q})
+	river.AddWorker(workers, &notifyFlushWorker{q: q})
+	river.AddWorker(workers, &opCheckWorker{q: q})
+	river.AddWorker(workers, &digestWorker{q: q})
 
 	periodic := []*river.PeriodicJob{
 		river.NewPeriodicJob(daily,
@@ -139,6 +145,32 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(time.Minute),
 			func() (river.JobArgs, *river.InsertOpts) { return ScheduleArgs{}, nil },
 			&river.PeriodicJobOpts{ID: "schedule", RunOnStart: true}))
+	}
+	if nt := cfg.Notifier; nt != nil {
+		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(nt.Window()),
+			func() (river.JobArgs, *river.InsertOpts) { return NotifyFlushArgs{}, nil },
+			&river.PeriodicJobOpts{ID: "notify_flush", RunOnStart: true}))
+		if nt.Operational() {
+			periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(15*time.Minute),
+				func() (river.JobArgs, *river.InsertOpts) { return OpCheckArgs{}, nil },
+				&river.PeriodicJobOpts{ID: "op_check"}))
+		}
+		if nt.Digest() != "off" {
+			var sched cron.Schedule
+			var err error
+			if nt.Digest() == "weekly" {
+				sched, err = WeeklyAt(nt.DigestAt())
+			} else {
+				sched, err = DailyAt(nt.DigestAt())
+			}
+			if err != nil {
+				db.Close()
+				return nil, err
+			}
+			periodic = append(periodic, river.NewPeriodicJob(sched,
+				func() (river.JobArgs, *river.InsertOpts) { return DigestArgs{}, nil },
+				&river.PeriodicJobOpts{ID: "digest"}))
+		}
 	}
 	if cfg.ImageChecker != nil {
 		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(min(imageSweep, q.imageEvery())),
@@ -156,7 +188,7 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 		},
 		Workers:      workers,
 		PeriodicJobs: periodic,
-		ErrorHandler: &errorHandler{st: st, log: log},
+		ErrorHandler: &errorHandler{st: st, log: log, nt: cfg.Notifier},
 		// Longer than any job's Timeout, so only jobs of a killed process are rescued.
 		RescueStuckJobsAfter:        time.Hour,
 		CompletedJobRetentionPeriod: 24 * time.Hour,
@@ -177,6 +209,16 @@ func DailyAt(hhmm string) (cron.Schedule, error) {
 		return nil, fmt.Errorf("daily time %q: want HH:MM", hhmm)
 	}
 	return cron.ParseStandard(fmt.Sprintf("%d %d * * *", t.Minute(), t.Hour()))
+}
+
+// WeeklyAt parses "HH:MM" into a schedule that fires every Monday at that
+// local time.
+func WeeklyAt(hhmm string) (cron.Schedule, error) {
+	t, err := time.Parse("15:04", hhmm)
+	if err != nil {
+		return nil, fmt.Errorf("weekly time %q: want HH:MM", hhmm)
+	}
+	return cron.ParseStandard(fmt.Sprintf("%d %d * * 1", t.Minute(), t.Hour()))
 }
 
 // Start runs the workers. It also queues a DB update that only downloads
@@ -309,6 +351,7 @@ func (q *Queue) Stats(ctx context.Context) (Stats, error) {
 type errorHandler struct {
 	st  *store.Store
 	log *slog.Logger
+	nt  *notify.Notifier
 }
 
 func (h *errorHandler) HandleError(ctx context.Context, job *rivertype.JobRow, err error) *river.ErrorHandlerResult {
@@ -316,6 +359,9 @@ func (h *errorHandler) HandleError(ctx context.Context, job *rivertype.JobRow, e
 	if job.Attempt >= job.MaxAttempts {
 		_ = h.st.AddEvent(ctx, store.Event{Level: "error", Source: "system",
 			Message: fmt.Sprintf("background job %s gave up after %d attempts: %v", job.Kind, job.Attempt, err)})
+		if job.Kind == "db_update" && h.nt != nil {
+			h.nt.AlertDBFailure(ctx, err.Error())
+		}
 	}
 	return nil
 }

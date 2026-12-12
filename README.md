@@ -156,6 +156,12 @@ Agent options (environment variables, or `/etc/labwarden/agent.env` on VMs):
 | `LABWARDEN_NOTIFY_FORMAT` | `json` | `json` posts `{title, text, content, message, host, target, link, findings}`. `ntfy` posts plain text with ntfy headers. |
 | `LABWARDEN_NOTIFY_MIN_SEVERITY` | `Critical` | `Critical`, `High`, `Medium` or `Low` |
 | `LABWARDEN_NOTIFY_KEV` | `true` | Also alert on known-exploited (CISA KEV) findings below that severity |
+| `LABWARDEN_NOTIFY_GROUPS` | *(all)* | Comma-separated host groups that alert; other groups are dropped |
+| `LABWARDEN_NOTIFY_FIXABLE_ONLY` | `false` | `true` alerts only on findings with a released fix |
+| `LABWARDEN_NOTIFY_WINDOW` | `60s` | New findings are coalesced over this window before one alert is sent (at least `30s`) |
+| `LABWARDEN_NOTIFY_OP` | `false` | `true` also sends operational alerts: stale or failing hosts, outdated images with critical/KEV findings, and a Grype DB update that keeps failing. Each alerts on change, not every check |
+| `LABWARDEN_NOTIFY_DIGEST` | `off` | `daily` or `weekly` (Monday) sends a summary instead of only per-finding alerts |
+| `LABWARDEN_NOTIFY_DIGEST_AT` | `07:30` | Digest send time (`HH:MM`, in `TZ`) |
 | `LABWARDEN_IMAGE_CHECK` | `true` | `false` stops all registry calls for the Images page (air-gapped installs); images then stay *Not checked* |
 | `LABWARDEN_IMAGE_CHECK_INTERVAL` | `24h` | How often each running image is checked upstream (a Go duration, at least `1h`) |
 | `LABWARDEN_IMAGE_REGISTRIES` | | Registries the server may ask besides the defaults, comma-separated host names (e.g. `registry.example.com:5000`). Defaults: `docker.io`, `ghcr.io`, `quay.io`, `lscr.io`, `gcr.io`, `registry.k8s.io`, `mcr.microsoft.com`, `public.ecr.aws`. A registry with credentials is allowed too |
@@ -165,7 +171,11 @@ Agent options (environment variables, or `/etc/labwarden/agent.env` on VMs):
 
 ### Alerts
 
-After each stored report, LabWarden compares the findings with the target's previous scan. It sends one message per report that lists the new findings at or above `LABWARDEN_NOTIFY_MIN_SEVERITY`, plus any new known-exploited ones. Each vulnerability appears once, KEV first, and the message shows at most 10. A target's first scan counts every finding as new. Vulnerabilities triaged as *ignored* or *false positive*, globally or for that host, do not alert. **Settings → System → Send test** checks the setup. A failed delivery shows up under **Logs**.
+After each stored report, LabWarden compares the findings with the target's previous scan and queues the new ones in the database. Every `LABWARDEN_NOTIFY_WINDOW` the queue is flushed into coalesced alerts: all re-match findings across hosts become one message, scan findings become one message per host. Only findings at or above `LABWARDEN_NOTIFY_MIN_SEVERITY` alert, plus new known-exploited ones when `LABWARDEN_NOTIFY_KEV` is on; `LABWARDEN_NOTIFY_GROUPS` limits alerting to those host groups and `LABWARDEN_NOTIFY_FIXABLE_ONLY` to findings with a fix. Each vulnerability appears once per target, KEV first, and a message shows at most 10. A target's first scan counts every finding as new. Vulnerabilities triaged as *ignored* or *false positive* at flush time — globally, by group, host or target — do not alert. A failed delivery is retried on the next flush and dropped after five attempts.
+
+With `LABWARDEN_NOTIFY_OP`, the same webhook also gets operational alerts, each once per change: a host that goes stale or reports a failed run (alerting again after it recovered), a running image that is both outdated upstream and has critical or KEV findings, and a Grype DB update that keeps failing. `LABWARDEN_NOTIFY_DIGEST` adds a daily or Monday summary of new, fixed and open exposure at `LABWARDEN_NOTIFY_DIGEST_AT`.
+
+**Settings → System → Send test** checks the setup. A failed delivery shows up under **Logs**.
 
 ## Security model
 

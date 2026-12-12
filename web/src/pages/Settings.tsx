@@ -422,15 +422,29 @@ function NotifyStatus({ n }: { n: SystemInfo["notify"] }) {
         Off. Set <Code size="sm">LABWARDEN_NOTIFY_URL</Code> to get alerts about new findings.
       </Text>
     )
+  const details: string[] = []
+  if (n.window_sec && n.window_sec > 0) details.push(`coalesced every ${interval(n.window_sec)}`)
+  if (n.groups && n.groups.length > 0) details.push(`groups: ${n.groups.join(", ")}`)
+  if (n.operational) details.push("operational alerts on")
+  if (n.digest === "daily") details.push(n.digest_at ? `daily digest at ${n.digest_at}` : "daily digest")
+  else if (n.digest === "weekly") details.push(n.digest_at ? `weekly digest (Mon ${n.digest_at})` : "weekly digest")
   return (
-    <HStack gap="3" wrap="wrap">
-      <Text>
-        {n.format} webhook · new {n.min_severity}+{n.kev ? " or known exploited" : ""}
-      </Text>
-      <Button size="xs" variant="outline" loading={test.isPending} onClick={() => test.mutate()}>
-        <LuBell /> Send test
-      </Button>
-    </HStack>
+    <Stack gap="1">
+      <HStack gap="3" wrap="wrap">
+        <Text>
+          {n.format} webhook · new {n.min_severity}+{n.kev ? " or known exploited" : ""}
+          {n.fixable_only ? " (fixable only)" : ""}
+        </Text>
+        <Button size="xs" variant="outline" loading={test.isPending} onClick={() => test.mutate()}>
+          <LuBell /> Send test
+        </Button>
+      </HStack>
+      {details.length > 0 && (
+        <Text textStyle="xs" color="fg.muted">
+          {details.join(" · ")}
+        </Text>
+      )}
+    </Stack>
   )
 }
 

@@ -70,6 +70,9 @@ func (w *dbUpdateWorker) Work(ctx context.Context, job *river.Job[DBUpdateArgs])
 	if err != nil {
 		return err
 	}
+	if w.q.cfg.Notifier != nil {
+		w.q.cfg.Notifier.ClearDBFailure(ctx)
+	}
 	// On a retry the DB may have been swapped in by the failed attempt, which
 	// then reports no update; re-matching once too often is cheap, never is not.
 	if !updated && job.Attempt == 1 {
