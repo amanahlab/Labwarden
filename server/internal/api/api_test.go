@@ -1095,6 +1095,145 @@ func TestMetricsBearer(t *testing.T) {
 	}
 }
 
+// TestExportSBOM covers the raw Syft JSON download (session-only) and the
+// has_sbom flag on the host detail.
+func TestExportSBOM(t *testing.T) {
+	var files *sboms.Files
+	ts, st := newTestServerWith(t, func(c *Config) {
+		var err error
+		if files, err = sboms.New(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		c.SBOMs = files
+	})
+	ctx := context.Background()
+	newTarget := func(host, target string) *store.IngestResult {
+		t.Helper()
+		rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := st.IngestReport(ctx, store.IngestMeta{Host: host, Kind: "vm", Target: target, RunID: "r1", Source: "agent"}, rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	hostName := `evil "../host`
+	targetName := "../weird \"tgt\"\r\nx"
+	res := newTarget(hostName, targetName)
+	syft := `{"artifacts":[{"name":"pkg"}],"source":{"type":"directory"}}`
+	sha, size, err := files.Put(strings.NewReader(syft))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTargetSBOM(ctx, res.TargetID, sha, size, store.IngestMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+	get := func(cl *http.Client, targetID int64) *http.Response {
+		t.Helper()
+		resp, err := cl.Get(fmt.Sprintf("%s/api/v1/targets/%d/sbom", ts.URL, targetID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// The happy path: the exact Syft JSON with safe download headers. Host
+	// and target names with ../, spaces, quotes and CRLF must not reach the
+	// Content-Disposition header.
+	resp := get(c, res.TargetID)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, body %s", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Fatalf("content type %q", ct)
+	}
+	wantCD := `attachment; filename="labwarden-` + slug(hostName, "host") + `-` + slug(targetName, "target") + `.syft.json"`
+	if cd := resp.Header.Get("Content-Disposition"); cd != wantCD {
+		t.Fatalf("content-disposition %q, want %q", cd, wantCD)
+	}
+	fn := strings.TrimSuffix(strings.TrimPrefix(wantCD, `attachment; filename="`), `"`)
+	if strings.ContainsAny(fn, "\"\r\n/") || strings.Contains(fn, "..") {
+		t.Fatalf("unsafe filename %q", fn)
+	}
+	if string(body) != syft {
+		t.Fatalf("body %q, want %q", body, syft)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("cache-control %q, want no-store", cc)
+	}
+
+	// The host detail flags which targets have a stored SBOM.
+	plain := newTarget(hostName, "/")
+	var host struct {
+		Targets []struct {
+			ID      int64 `json:"id"`
+			HasSBOM bool  `json:"has_sbom"`
+		} `json:"targets"`
+	}
+	if code := getJSON(t, c, fmt.Sprintf("%s/api/v1/hosts/%d", ts.URL, res.HostID), &host); code != http.StatusOK {
+		t.Fatalf("host detail: status %d", code)
+	}
+	seen := map[int64]bool{}
+	for _, tg := range host.Targets {
+		seen[tg.ID] = tg.HasSBOM
+	}
+	if !seen[res.TargetID] || seen[plain.TargetID] {
+		t.Fatalf("has_sbom flags %v (target %d has one, %d does not)", seen, res.TargetID, plain.TargetID)
+	}
+
+	// 404s: unknown target, target without an SBOM, retired target, and an
+	// SBOM recorded but gone from disk.
+	for name, targetID := range map[string]int64{
+		"unknown target":    99999,
+		"target w/o sbom":   plain.TargetID,
+		"file missing disk": 0, // filled below
+	} {
+		if targetID == 0 {
+			gone := newTarget("gone-host", "/")
+			if err := st.SetTargetSBOM(ctx, gone.TargetID, strings.Repeat("b", 64), 1, store.IngestMeta{}); err != nil {
+				t.Fatal(err)
+			}
+			targetID = gone.TargetID
+		}
+		r := get(c, targetID)
+		r.Body.Close()
+		if r.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", name, r.StatusCode)
+		}
+	}
+	retired := newTarget("retire-me", "/")
+	if err := st.SetTargetSBOM(ctx, retired.TargetID, sha, size, store.IngestMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CompleteRun(ctx, store.IngestMeta{Host: "retire-me"}, "ok", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	r := get(c, retired.TargetID)
+	r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("retired target: status %d, want 404", r.StatusCode)
+	}
+
+	// Session-only: neither anonymous callers nor vxr_ read-only tokens.
+	r = get(http.DefaultClient, res.TargetID)
+	r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous: status %d, want 401", r.StatusCode)
+	}
+	_, plain2, err := st.CreateAPIToken(ctx, "scraper", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := bearerRequest(t, ts, http.MethodGet, fmt.Sprintf("/targets/%d/sbom", res.TargetID), plain2, "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("vxr_ token: status %d, want 401", code)
+	}
+}
+
 // TestSystemMetricsStatus checks the metrics block of GET /api/v1/system
 // and that it never carries the dedicated token.
 func TestSystemMetricsStatus(t *testing.T) {

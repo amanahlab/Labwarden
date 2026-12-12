@@ -218,7 +218,7 @@ func run(log *slog.Logger) error {
 		Version: version, AdminPassword: adminPw, SessionKey: key,
 		CookieSecure: env("LABWARDEN_COOKIE_SECURE", "false") == "true", MaxReportMB: maxMB,
 		TrustedProxies: proxies, PublicURL: os.Getenv("LABWARDEN_PUBLIC_URL"),
-		MetricsMode: metricsMode, MetricsToken: metricsToken,
+		MetricsMode: metricsMode, MetricsToken: metricsToken, SBOMs: sb,
 	}, st, sc, q, nt, log, web.FS(), agent.FS)
 
 	_ = st.AddEvent(ctx, store.Event{Level: "info", Source: "system", Message: "LabWarden " + version + " started"})
