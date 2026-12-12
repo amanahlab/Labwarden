@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/amanahlab/labwarden/server/internal/grype"
 )
@@ -255,5 +258,310 @@ func TestRematchKeepsARetiredTargetRetired(t *testing.T) {
 	}
 	if err := s.r.QueryRowContext(ctx, `SELECT retired_at FROM targets WHERE id=?`, res.TargetID).Scan(&retired); err != nil || retired.Valid {
 		t.Fatalf("agent ingest did not revive the target (retired_at %v, %v)", retired, err)
+	}
+}
+
+func TestMigrateV7ToV10(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v7.db")
+
+	q := url.Values{}
+	for _, p := range []string{"journal_mode(WAL)", "busy_timeout(10000)", "foreign_keys(1)", "synchronous(NORMAL)"} {
+		q.Add("_pragma", p)
+	}
+	raw, err := sql.Open("sqlite", "file:"+dbPath+"?"+q.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 7; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ts := "2026-01-15T12:00:00Z"
+	if _, err := raw.Exec(`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'vm-1', 'vm', 'lab', ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (10, 1, '/', 'filesystem', 100, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (11, 1, 'nginx:1', 'image', NULL, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (100, 10, 1, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	for _, vid := range []string{"CVE-GLOBAL", "CVE-HOST", "CVE-BOTH"} {
+		if _, err := raw.Exec(`INSERT INTO vulns(id, severity, first_seen, updated_at) VALUES (?, 'High', ?, ?)`, vid, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, fix_state, first_seen)
+			VALUES (100, ?, 'High', 4, 'pkg', '1.0', 'deb', 'fixed', ?)`, vid, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(`INSERT INTO container_images(host_id, container, ref, image_id, first_seen, last_seen)
+		VALUES (1, 'web', 'nginx:1', 'sha256:abc', ?, ?), (1, 'web-alias', 'nginx:latest', 'sha256:abc', ?, ?)`, ts, ts, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	type seedTriage struct {
+		vulnID    string
+		hostID    int64
+		status    string
+		note      string
+		updatedAt string
+	}
+	seeds := []seedTriage{
+		{"CVE-GLOBAL", 0, "ignored", "global note", "2026-01-01T00:00:00Z"},
+		{"CVE-HOST", 1, "acknowledged", "host note", "2026-01-02T00:00:00Z"},
+		{"CVE-BOTH", 0, "ignored", "global both", "2026-01-03T00:00:00Z"},
+		{"CVE-BOTH", 1, "false_positive", "host both", "2026-01-04T00:00:00Z"},
+	}
+	for _, r := range seeds {
+		if _, err := raw.Exec(`INSERT INTO triage(vuln_id, host_id, status, note, updated_at) VALUES (?,?,?,?,?)`,
+			r.vulnID, r.hostID, r.status, r.note, r.updatedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("migrate v7 -> v10: %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver != 10 {
+		t.Fatalf("schema version = %d (err %v), want 10", ver, err)
+	}
+	var legacy int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='triage'`).Scan(&legacy); err != nil || legacy != 0 {
+		t.Fatalf("legacy triage table still present: count=%d err=%v", legacy, err)
+	}
+
+	var count int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules`).Scan(&count); err != nil || count != len(seeds) {
+		t.Fatalf("triage_rules count = %d (err %v), want %d", count, err, len(seeds))
+	}
+	for _, r := range seeds {
+		wantScope := "global"
+		if r.hostID != 0 {
+			wantScope = "host"
+		}
+		var scope, grp, status, note, createdAt, updatedAt string
+		var targetID, hostID int64
+		var expiresAt sql.NullString
+		err := s.r.QueryRowContext(ctx, `SELECT scope, target_id, host_id, grp, status, note, expires_at, created_at, updated_at
+			FROM triage_rules WHERE vuln_id=? AND host_id=?`, r.vulnID, r.hostID).Scan(
+			&scope, &targetID, &hostID, &grp, &status, &note, &expiresAt, &createdAt, &updatedAt)
+		if err != nil {
+			t.Fatalf("migrated row (%s, %d): %v", r.vulnID, r.hostID, err)
+		}
+		if scope != wantScope || targetID != 0 || grp != "" || status != r.status || note != r.note ||
+			expiresAt.Valid || createdAt != r.updatedAt || updatedAt != r.updatedAt {
+			t.Fatalf("migrated row (%s, %d) mismatch: scope=%q target=%d grp=%q status=%q note=%q exp=%v created=%q updated=%q",
+				r.vulnID, r.hostID, scope, targetID, grp, status, note, expiresAt, createdAt, updatedAt)
+		}
+	}
+
+	// Verify effective statuses in current_findings, GetVuln, and SuppressedVulns.
+	wantStatus := map[string]string{
+		"CVE-GLOBAL": "ignored",
+		"CVE-HOST":   "acknowledged",
+		"CVE-BOTH":   "false_positive",
+	}
+	for vid, want := range wantStatus {
+		var got string
+		if err := s.r.QueryRowContext(ctx, `SELECT status FROM current_findings WHERE vuln_id=?`, vid).Scan(&got); err != nil || got != want {
+			t.Fatalf("current_findings %s status = %q (err %v), want %q", vid, got, err, want)
+		}
+	}
+	v, err := s.GetVuln(ctx, "CVE-GLOBAL")
+	if err != nil || v.Status != "ignored" || v.Note != "global note" {
+		t.Fatalf("GetVuln(CVE-GLOBAL) = %+v, %v", v, err)
+	}
+	sup, err := s.SuppressedVulns(ctx, 1)
+	if err != nil || !sup["CVE-GLOBAL"] || sup["CVE-HOST"] || !sup["CVE-BOTH"] {
+		t.Fatalf("SuppressedVulns(1) = %v, %v", sup, err)
+	}
+
+	// Verify migration 8 backfilled container_images.target_id (direct ref and same-image sibling) and migration 10 tables.
+	for _, cname := range []string{"web", "web-alias"} {
+		var tid sql.NullInt64
+		if err := s.r.QueryRowContext(ctx, `SELECT target_id FROM container_images WHERE host_id=1 AND container=?`, cname).Scan(&tid); err != nil || !tid.Valid || tid.Int64 != 11 {
+			t.Fatalf("container %s target_id = %v (err %v), want 11", cname, tid, err)
+		}
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
+		VALUES (1, 'vm-1', 10, '/', 'new', 'CVE-HOST', 'High', 'pkg', '1.0', ?)`, ts); err != nil {
+		t.Fatalf("notify_pending insert: %v", err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO notify_op_state(kind, subject, state, alerted_at) VALUES ('stale', 'vm-1', 'alerted', ?)`, ts); err != nil {
+		t.Fatalf("notify_op_state insert: %v", err)
+	}
+}
+
+func TestCurrentFindingsPrecedenceAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	dir := fixture(t, "app-dir.json")
+
+	r1, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Group: "prod", Target: "/"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1Opt, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Group: "prod", Target: "/opt"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.IngestReport(ctx, IngestMeta{Host: "vm-2", Kind: "vm", Group: "prod", Target: "/"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fl, err := s.ListFindings(ctx, FindingFilter{TargetID: r1.TargetID}, Page{Size: 1})
+	if err != nil || len(fl.Items) == 0 {
+		t.Fatalf("list findings: %v %+v", err, fl)
+	}
+	vid := fl.Items[0].VulnID
+
+	// Verify current_findings uses the triage_rules_scope index for all four scopes.
+	planRows, err := s.r.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT status FROM current_findings WHERE target_id=? AND vuln_id=?`, r1.TargetID, vid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planLines []string
+	for planRows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := planRows.Scan(&id, &parent, &notused, &detail); err != nil {
+			planRows.Close()
+			t.Fatal(err)
+		}
+		planLines = append(planLines, detail)
+	}
+	planRows.Close()
+	if hits := strings.Count(strings.Join(planLines, "\n"), "triage_rules_scope"); hits != 4 {
+		t.Fatalf("expected 4 triage_rules_scope index lookups, got %d:\n%s", hits, strings.Join(planLines, "\n"))
+	}
+
+	statusFor := func(targetID int64) string {
+		t.Helper()
+		var st string
+		if err := s.r.QueryRowContext(ctx, `SELECT status FROM current_findings WHERE target_id=? AND vuln_id=? LIMIT 1`, targetID, vid).Scan(&st); err != nil {
+			t.Fatalf("statusFor(%d): %v", targetID, err)
+		}
+		return st
+	}
+	upsertRule := func(scope string, targetID, hostID int64, grp, status string, expiresAt *string) {
+		t.Helper()
+		ts := now()
+		var exp sql.NullString
+		if expiresAt != nil {
+			exp = sql.NullString{String: *expiresAt, Valid: true}
+		}
+		_, err := s.w.ExecContext(ctx, `INSERT INTO triage_rules(vuln_id, scope, target_id, host_id, grp, status, note, expires_at, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,'',?,?,?)
+			ON CONFLICT(vuln_id, scope, target_id, host_id, grp) DO UPDATE SET
+				status=excluded.status, expires_at=excluded.expires_at, updated_at=excluded.updated_at`,
+			vid, scope, targetID, hostID, grp, status, exp, ts, ts)
+		if err != nil {
+			t.Fatalf("upsertRule(%s): %v", scope, err)
+		}
+	}
+
+	if got := statusFor(r1.TargetID); got != "open" {
+		t.Fatalf("default status = %q, want open", got)
+	}
+
+	// Global applies everywhere.
+	upsertRule("global", 0, 0, "", "ignored", nil)
+	if statusFor(r1.TargetID) != "ignored" || statusFor(r1Opt.TargetID) != "ignored" || statusFor(r2.TargetID) != "ignored" {
+		t.Fatalf("global rule not applied: r1=%q r1Opt=%q r2=%q", statusFor(r1.TargetID), statusFor(r1Opt.TargetID), statusFor(r2.TargetID))
+	}
+
+	// Group overrides global.
+	upsertRule("group", 0, 0, "prod", "acknowledged", nil)
+	if statusFor(r1.TargetID) != "acknowledged" || statusFor(r2.TargetID) != "acknowledged" {
+		t.Fatalf("group did not override global: r1=%q r2=%q", statusFor(r1.TargetID), statusFor(r2.TargetID))
+	}
+	if sup, err := s.SuppressedVulns(ctx, r2.HostID); err != nil || sup[vid] {
+		t.Fatalf("SuppressedVulns group override failed: %v %v", sup, err)
+	}
+
+	// Host overrides group for vm-1 only.
+	upsertRule("host", 0, r1.HostID, "", "false_positive", nil)
+	if statusFor(r1.TargetID) != "false_positive" || statusFor(r1Opt.TargetID) != "false_positive" || statusFor(r2.TargetID) != "acknowledged" {
+		t.Fatalf("host override mismatch: r1=%q r1Opt=%q r2=%q", statusFor(r1.TargetID), statusFor(r1Opt.TargetID), statusFor(r2.TargetID))
+	}
+	if sup, err := s.SuppressedVulns(ctx, r1.HostID); err != nil || !sup[vid] {
+		t.Fatalf("SuppressedVulns host override failed: %v %v", sup, err)
+	}
+
+	// Target overrides host for r1 only.
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+
+	upsertRule("target", r1.TargetID, 0, "", "open", &future)
+	if statusFor(r1.TargetID) != "open" || statusFor(r1Opt.TargetID) != "false_positive" {
+		t.Fatalf("future target rule mismatch: r1=%q r1Opt=%q", statusFor(r1.TargetID), statusFor(r1Opt.TargetID))
+	}
+
+	// Past expiry on target falls back to host.
+	upsertRule("target", r1.TargetID, 0, "", "open", &past)
+	if got := statusFor(r1.TargetID); got != "false_positive" {
+		t.Fatalf("expired target status = %q, want false_positive", got)
+	}
+
+	// Expiring host, group, and global reopens the finding and clears global views.
+	upsertRule("host", 0, r1.HostID, "", "false_positive", &past)
+	upsertRule("group", 0, 0, "prod", "acknowledged", &past)
+	upsertRule("global", 0, 0, "", "ignored", &past)
+	if got := statusFor(r1.TargetID); got != "open" {
+		t.Fatalf("all expired status = %q, want open", got)
+	}
+	if vd, err := s.GetVuln(ctx, vid); err != nil || vd.Status != "open" {
+		t.Fatalf("GetVuln with expired global = %+v, %v", vd, err)
+	}
+	if vl, err := s.ListVulns(ctx, FindingFilter{VulnID: vid}, Page{}); err != nil || len(vl.Items) != 1 || vl.Items[0].Status != "open" {
+		t.Fatalf("ListVulns with expired global = %+v, %v", vl, err)
+	}
+	if sup, err := s.SuppressedVulns(ctx, r1.HostID); err != nil || sup[vid] {
+		t.Fatalf("SuppressedVulns with expired rules = %v, %v", sup, err)
+	}
+
+	// Future global rule applies in GetVuln, ListVulns, and SuppressedVulns.
+	upsertRule("global", 0, 0, "", "ignored", &future)
+	if vd, err := s.GetVuln(ctx, vid); err != nil || vd.Status != "ignored" {
+		t.Fatalf("GetVuln with future global = %+v, %v", vd, err)
+	}
+	if vl, err := s.ListVulns(ctx, FindingFilter{VulnID: vid, Status: "all"}, Page{}); err != nil || len(vl.Items) != 1 || vl.Items[0].Status != "ignored" {
+		t.Fatalf("ListVulns with future global = %+v, %v", vl, err)
+	}
+	if sup, err := s.SuppressedVulns(ctx, r1.HostID); err != nil || !sup[vid] {
+		t.Fatalf("SuppressedVulns with future global = %v, %v", sup, err)
+	}
+
+	// DeleteHost cleans up host and target triage rules without removing global or group rules.
+	if err := s.DeleteHost(ctx, r1.HostID); err != nil {
+		t.Fatal(err)
+	}
+	var hostOrTargetLeft, globalOrGroupLeft int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules WHERE host_id=? OR target_id IN (?, ?)`,
+		r1.HostID, r1.TargetID, r1Opt.TargetID).Scan(&hostOrTargetLeft); err != nil || hostOrTargetLeft != 0 {
+		t.Fatalf("DeleteHost left %d host/target rules (err %v)", hostOrTargetLeft, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules WHERE scope IN ('global', 'group')`).Scan(&globalOrGroupLeft); err != nil || globalOrGroupLeft != 2 {
+		t.Fatalf("DeleteHost altered global/group rules: count=%d err=%v", globalOrGroupLeft, err)
 	}
 }

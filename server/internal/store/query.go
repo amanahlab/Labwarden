@@ -190,7 +190,7 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 	}
 	q := `SELECT v.id, v.severity, substr(v.description,1,300), v.aliases, v.cvss_score, v.epss, v.epss_pct, v.kev, v.risk,
 	        COUNT(DISTINCT cf.host_id), COUNT(*), GROUP_CONCAT(DISTINCT cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen),
-	        COALESCE((SELECT status FROM triage t WHERE t.vuln_id=v.id AND t.host_id=0),'open')` +
+	        COALESCE((SELECT status FROM triage_rules t WHERE t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp='' AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))),'open')` +
 		base + p.orderBy(vulnSorts, "severity", "v.risk DESC, v.id") + p.limit()
 	rows, err := s.r.QueryContext(ctx, q, w.args...)
 	if err != nil {
@@ -304,7 +304,10 @@ func (s *Store) GetVuln(ctx context.Context, id string) (*VulnDetail, error) {
 	err := s.r.QueryRowContext(ctx, `SELECT v.id, v.severity, v.description, v.data_source, v.namespace, v.urls, v.cvss_score, v.cvss_vector,
 		v.epss, v.epss_pct, v.kev, v.cwes, v.aliases, v.risk, v.first_seen, v.updated_at,
 		COALESCE(t.status,'open'), COALESCE(t.note,'')
-		FROM vulns v LEFT JOIN triage t ON t.vuln_id=v.id AND t.host_id=0 WHERE v.id=?`, id).Scan(
+		FROM vulns v LEFT JOIN triage_rules t
+		  ON t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp=''
+		 AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+		WHERE v.id=?`, id).Scan(
 		&d.ID, &d.Severity, &d.Description, &d.DataSource, &d.Namespace, &d.URLs, &d.CVSS, &d.CVSSVector,
 		&d.EPSS, &d.EPSSPct, &d.KEV, &d.CWEs, &d.Aliases, &d.Risk, &d.FirstSeen, &d.UpdatedAt, &d.Status, &d.Note)
 	if err != nil {
@@ -321,13 +324,21 @@ func (s *Store) SetTriage(ctx context.Context, vulnID string, hostID int64, stat
 	if !TriageStatuses[status] {
 		return fmt.Errorf("%w: unknown status %q", ErrInvalid, status)
 	}
+	scope := "global"
+	if hostID != 0 {
+		scope = "host"
+	}
 	var err error
 	if status == "open" && note == "" {
-		_, err = s.w.ExecContext(ctx, `DELETE FROM triage WHERE vuln_id=? AND host_id=?`, vulnID, hostID)
+		_, err = s.w.ExecContext(ctx, `DELETE FROM triage_rules WHERE vuln_id=? AND scope=? AND target_id=0 AND host_id=? AND grp=''`,
+			vulnID, scope, hostID)
 	} else {
-		_, err = s.w.ExecContext(ctx, `INSERT INTO triage(vuln_id, host_id, status, note, updated_at) VALUES (?,?,?,?,?)
-			ON CONFLICT(vuln_id, host_id) DO UPDATE SET status=excluded.status, note=excluded.note, updated_at=excluded.updated_at`,
-			vulnID, hostID, status, note, now())
+		ts := now()
+		_, err = s.w.ExecContext(ctx, `INSERT INTO triage_rules(vuln_id, scope, target_id, host_id, grp, status, note, created_at, updated_at)
+			VALUES (?,?,0,?,'',?,?,?,?)
+			ON CONFLICT(vuln_id, scope, target_id, host_id, grp) DO UPDATE SET
+				status=excluded.status, note=excluded.note, expires_at=NULL, updated_at=excluded.updated_at`,
+			vulnID, scope, hostID, status, note, ts, ts)
 	}
 	if err != nil {
 		return err
@@ -336,9 +347,16 @@ func (s *Store) SetTriage(ctx context.Context, vulnID string, hostID int64, stat
 }
 
 // SuppressedVulns returns the vulnerabilities triaged as ignored or false
-// positive for a host. A host-specific decision overrides the global one.
+// positive for a host. Higher-precedence scopes (host > group > global) win.
 func (s *Store) SuppressedVulns(ctx context.Context, hostID int64) (map[string]bool, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT vuln_id, status FROM triage WHERE host_id IN (0, ?) ORDER BY host_id`, hostID)
+	rows, err := s.r.QueryContext(ctx, `SELECT vuln_id, status FROM triage_rules
+		WHERE (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+		  AND (
+		    (scope='global' AND target_id=0 AND host_id=0 AND grp='')
+		    OR (scope='group' AND target_id=0 AND host_id=0 AND grp=(SELECT grp FROM hosts WHERE id=?))
+		    OR (scope='host' AND target_id=0 AND host_id=? AND grp='')
+		  )
+		ORDER BY CASE scope WHEN 'global' THEN 1 WHEN 'group' THEN 2 ELSE 3 END`, hostID, hostID)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +367,7 @@ func (s *Store) SuppressedVulns(ctx context.Context, hostID int64) (map[string]b
 		if err := rows.Scan(&id, &status); err != nil {
 			return nil, err
 		}
-		out[id] = status == "ignored" || status == "false_positive" // host rows come last and win
+		out[id] = status == "ignored" || status == "false_positive" // higher-precedence scopes come last and win
 	}
 	return out, rows.Err()
 }

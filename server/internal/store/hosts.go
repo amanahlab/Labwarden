@@ -167,18 +167,30 @@ func (s *Store) UpdateHost(ctx context.Context, id int64, group, notes *string) 
 
 // DeleteHost removes a host with all its scans and ends its agent credential.
 func (s *Store) DeleteHost(ctx context.Context, id int64) error {
-	if _, err := s.w.ExecContext(ctx, `UPDATE agent_credentials SET revoked_at=? WHERE revoked_at IS NULL
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_credentials SET revoked_at=? WHERE revoked_at IS NULL
 		AND host=(SELECT name FROM hosts WHERE id=?)`, now(), id); err != nil {
 		return err
 	}
-	res, err := s.w.ExecContext(ctx, `DELETE FROM hosts WHERE id=?`, id)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM triage_rules
+		WHERE (scope='host' AND host_id=?)
+		   OR (scope='target' AND target_id IN (SELECT id FROM targets WHERE host_id=?))`, id, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM hosts WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	_, _ = s.w.ExecContext(ctx, `DELETE FROM triage WHERE host_id=?`, id)
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	return s.RefreshDaily(ctx)
 }
 

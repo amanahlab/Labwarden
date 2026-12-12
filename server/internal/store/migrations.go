@@ -259,4 +259,108 @@ CREATE TABLE image_upstream_digests (
 INSERT INTO image_upstream_digests(repository, tag, digest, first_seen)
   SELECT repository, tag, digest, COALESCE(digest_since, checked_at) FROM image_upstream WHERE digest <> '';
 `,
+	// 8: link running containers to their scanned image target and add
+	// indexes for age and package-upgrade queries.
+	`
+ALTER TABLE container_images ADD COLUMN target_id INTEGER REFERENCES targets(id) ON DELETE SET NULL;
+CREATE INDEX container_images_target ON container_images(target_id);
+CREATE INDEX findings_first_seen ON findings(first_seen);
+CREATE INDEX findings_pkg ON findings(scan_id, fix_state, pkg_name, pkg_version);
+UPDATE container_images
+SET target_id = (
+  SELECT t.id FROM targets t
+  WHERE t.host_id = container_images.host_id
+    AND t.retired_at IS NULL
+    AND (t.name = container_images.ref
+         OR t.name = substr(replace(container_images.image_id, 'sha256:', ''), 1, 12))
+  ORDER BY CASE WHEN t.name = container_images.ref THEN 0 ELSE 1 END
+  LIMIT 1
+)
+WHERE target_id IS NULL;
+UPDATE container_images
+SET target_id = (
+  SELECT s.target_id FROM container_images s
+  WHERE s.host_id = container_images.host_id
+    AND s.image_id = container_images.image_id
+    AND s.target_id IS NOT NULL
+  LIMIT 1
+)
+WHERE target_id IS NULL;
+`,
+	// 9: scoped, expiring triage rules (target > host > group > global),
+	// replacing the flat triage table.
+	`
+CREATE TABLE triage_rules (
+  id         INTEGER PRIMARY KEY,
+  vuln_id    TEXT NOT NULL,
+  scope      TEXT NOT NULL,
+  target_id  INTEGER NOT NULL DEFAULT 0,
+  host_id    INTEGER NOT NULL DEFAULT 0,
+  grp        TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL,
+  note       TEXT NOT NULL DEFAULT '',
+  expires_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX triage_rules_scope ON triage_rules(vuln_id, scope, target_id, host_id, grp);
+CREATE INDEX triage_rules_vuln ON triage_rules(vuln_id);
+CREATE INDEX triage_rules_expiry ON triage_rules(expires_at) WHERE expires_at IS NOT NULL;
+
+INSERT INTO triage_rules(vuln_id, scope, host_id, status, note, created_at, updated_at)
+  SELECT vuln_id, CASE WHEN host_id = 0 THEN 'global' ELSE 'host' END, host_id, status, note, updated_at, updated_at
+  FROM triage;
+
+DROP VIEW current_findings;
+DROP TABLE triage;
+
+CREATE VIEW current_findings AS
+SELECT f.*, t.id AS target_id, t.name AS target_name, t.type AS target_type,
+       h.id AS host_id, h.name AS host_name, h.grp AS grp, h.kind AS host_kind,
+       COALESCE(tt.status, th.status, tg.status, tgl.status, 'open') AS status
+FROM findings f
+JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
+JOIN hosts h ON h.id = t.host_id
+LEFT JOIN triage_rules tt
+  ON tt.vuln_id = f.vuln_id AND tt.scope = 'target' AND tt.target_id = t.id AND tt.host_id = 0 AND tt.grp = ''
+ AND (tt.expires_at IS NULL OR tt.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+LEFT JOIN triage_rules th
+  ON th.vuln_id = f.vuln_id AND th.scope = 'host' AND th.target_id = 0 AND th.host_id = h.id AND th.grp = ''
+ AND (th.expires_at IS NULL OR th.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+LEFT JOIN triage_rules tg
+  ON tg.vuln_id = f.vuln_id AND tg.scope = 'group' AND tg.target_id = 0 AND tg.host_id = 0 AND tg.grp = h.grp
+ AND (tg.expires_at IS NULL OR tg.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+LEFT JOIN triage_rules tgl
+  ON tgl.vuln_id = f.vuln_id AND tgl.scope = 'global' AND tgl.target_id = 0 AND tgl.host_id = 0 AND tgl.grp = ''
+ AND (tgl.expires_at IS NULL OR tgl.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+`,
+	// 10: notification outbox for queued alerts and operational alert state.
+	`
+CREATE TABLE notify_pending (
+  id           INTEGER PRIMARY KEY,
+  host_id      INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  host         TEXT NOT NULL,
+  target_id    INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+  target       TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  vuln_id      TEXT NOT NULL,
+  severity     TEXT NOT NULL,
+  kev          INTEGER NOT NULL DEFAULT 0,
+  pkg_name     TEXT NOT NULL,
+  pkg_version  TEXT NOT NULL,
+  fix_state    TEXT NOT NULL DEFAULT '',
+  fix_versions TEXT NOT NULL DEFAULT '',
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX notify_pending_created ON notify_pending(created_at);
+
+CREATE TABLE notify_op_state (
+  kind       TEXT NOT NULL,
+  subject    TEXT NOT NULL,
+  state      TEXT NOT NULL,
+  alerted_at TEXT NOT NULL,
+  PRIMARY KEY(kind, subject)
+) WITHOUT ROWID;
+`,
 }
