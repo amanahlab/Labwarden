@@ -873,7 +873,7 @@ func TestAPITokenScope(t *testing.T) {
 		t.Fatalf("create: status %d token=%+v has_vxr=%v", resp.StatusCode, created.Token, strings.HasPrefix(created.Value, "vxr_"))
 	}
 	var list []struct {
-		ID   int64 `json:"id"`
+		ID   int64  `json:"id"`
 		Hash string `json:"hash"`
 	}
 	if code := getJSON(t, c, ts.URL+"/api/v1/api-tokens", &list); code != http.StatusOK || len(list) != 2 {
@@ -956,5 +956,205 @@ func TestAPITokenCreateCrossOrigin(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin create: status %d, want 403", resp.StatusCode)
+	}
+}
+
+const testMetricsToken = "metrics-token-0123456789"
+
+// getMetrics GETs /metrics (root path, outside /api/v1) and returns the
+// response; the caller closes the body.
+func getMetrics(t *testing.T, ts *httptest.Server, c *http.Client, tok string) *http.Response {
+	t.Helper()
+	if c == nil {
+		c = http.DefaultClient
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/metrics", nil)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestMetricsDisabled(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp := getMetrics(t, ts, nil, "")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("disabled /metrics: status %d, want 404", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+		t.Fatalf("disabled /metrics content type %q, want text/plain (not the SPA)", ct)
+	}
+	if string(body) != "metrics disabled\n" {
+		t.Fatalf("disabled body %q", body)
+	}
+}
+
+func TestMetricsBearer(t *testing.T) {
+	ts, st := newTestServerWith(t, func(c *Config) {
+		c.MetricsMode = "bearer"
+		c.MetricsToken = testMetricsToken
+	})
+	ingestFixture(t, st, "h1", "/")
+
+	// Anonymous and admin-session-cookie requests are refused.
+	if resp := getMetrics(t, ts, nil, ""); resp.StatusCode != http.StatusUnauthorized {
+		resp.Body.Close()
+		t.Fatalf("anonymous: status %d, want 401", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+	if resp := getMetrics(t, ts, login(t, ts, testPassword), ""); resp.StatusCode != http.StatusUnauthorized {
+		resp.Body.Close()
+		t.Fatalf("admin session cookie on /metrics: status %d, want 401", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+	// Agent credentials are not metrics credentials.
+	cred := enroll(t, st, "h2")
+	if resp := getMetrics(t, ts, nil, cred); resp.StatusCode != http.StatusUnauthorized {
+		resp.Body.Close()
+		t.Fatalf("vxa_ credential: status %d, want 401", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+
+	// The dedicated token and a vxr_ api token both work.
+	_, plain, err := st.CreateAPIToken(context.Background(), "scraper", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body []byte
+	for name, tok := range map[string]string{"dedicated token": testMetricsToken, "api token": plain} {
+		resp := getMetrics(t, ts, nil, tok)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d, want 200", name, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "text/plain; version=0.0.4; charset=utf-8" {
+			t.Fatalf("%s: content type %q", name, ct)
+		}
+		if resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: cache-control %q", name, resp.Header.Get("Cache-Control"))
+		}
+		body = b
+	}
+	out := string(body)
+	if strings.Contains(out, testMetricsToken) || strings.Contains(out, plain) {
+		t.Fatal("metrics output leaks a token")
+	}
+	if !strings.Contains(out, `labwarden_info{version="test"} 1`) {
+		t.Fatal("labwarden_info missing")
+	}
+
+	// Reconcile with /api/v1/summary.
+	c := login(t, ts, testPassword)
+	var sum struct {
+		Findings struct {
+			Total int `json:"total"`
+		} `json:"findings"`
+		Unique struct {
+			Total int `json:"total"`
+		} `json:"unique"`
+		Hosts   int `json:"hosts"`
+		Targets int `json:"targets"`
+		KEV     int `json:"kev"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/summary", &sum); code != http.StatusOK {
+		t.Fatalf("summary: status %d", code)
+	}
+	totalFindings := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "labwarden_findings{") {
+			var n int
+			if _, err := fmt.Sscanf(line[strings.LastIndexByte(line, ' ')+1:], "%d", &n); err != nil {
+				t.Fatalf("parse %q: %v", line, err)
+			}
+			totalFindings += n
+		}
+	}
+	if totalFindings != sum.Findings.Total {
+		t.Fatalf("findings total %d != summary %d", totalFindings, sum.Findings.Total)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("labwarden_kev_vulnerabilities %d", sum.KEV),
+		fmt.Sprintf("labwarden_targets %d", sum.Targets),
+		fmt.Sprintf("labwarden_hosts{status=\"ok\"} %d", sum.Hosts),
+		"labwarden_queue_jobs{state=\"queued\"}",
+		"labwarden_grype_db_ready",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output", want)
+		}
+	}
+}
+
+// TestSystemMetricsStatus checks the metrics block of GET /api/v1/system
+// and that it never carries the dedicated token.
+func TestSystemMetricsStatus(t *testing.T) {
+	ts, _ := newTestServerWith(t, func(c *Config) {
+		c.MetricsMode = "bearer"
+		c.MetricsToken = testMetricsToken
+	})
+	c := login(t, ts, testPassword)
+	resp, err := c.Get(ts.URL + "/api/v1/system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(raw), testMetricsToken) {
+		t.Fatal("/api/v1/system leaks LABWARDEN_METRICS_TOKEN")
+	}
+	var sys struct {
+		Metrics struct {
+			Enabled        bool   `json:"enabled"`
+			Mode           string `json:"mode"`
+			DedicatedToken bool   `json:"dedicated_token"`
+		} `json:"metrics"`
+	}
+	if err := json.Unmarshal(raw, &sys); err != nil {
+		t.Fatal(err)
+	}
+	if !sys.Metrics.Enabled || sys.Metrics.Mode != "bearer" || !sys.Metrics.DedicatedToken {
+		t.Fatalf("metrics status: %+v", sys.Metrics)
+	}
+}
+
+// TestMetricsBearerWhenDashboardAuthDisabled verifies /metrics still enforces
+// bearer authentication even when dashboard login is disabled.
+func TestMetricsBearerWhenDashboardAuthDisabled(t *testing.T) {
+	ts, st := newTestServerWith(t, func(c *Config) {
+		c.AdminPassword = ""
+		c.MetricsMode = "bearer"
+		c.MetricsToken = testMetricsToken
+	})
+	if resp := getMetrics(t, ts, nil, ""); resp.StatusCode != http.StatusUnauthorized {
+		resp.Body.Close()
+		t.Fatalf("anonymous with auth disabled: status %d, want 401", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+	if resp := getMetrics(t, ts, nil, testMetricsToken); resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("dedicated token with auth disabled: status %d, want 200", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+	_, plain, err := st.CreateAPIToken(context.Background(), "scraper", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp := getMetrics(t, ts, nil, plain); resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("vxr_ token with auth disabled: status %d, want 200", resp.StatusCode)
+	} else {
+		resp.Body.Close()
 	}
 }

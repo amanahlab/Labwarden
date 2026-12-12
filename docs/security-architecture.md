@@ -59,6 +59,15 @@ For tools that should see the dashboard without holding the admin password — a
 
 A token is better than handing out the password — it can only read, and revoking it doesn't end your sessions — but it still sees everything on the read endpoints, so give it an expiry and keep it over HTTPS like every other secret.
 
+### The `/metrics` scrape endpoint
+
+With `LABWARDEN_METRICS=bearer` the dashboard exposes a Prometheus text exposition on `GET /metrics` (anything else answers a plain-text `404`, never the web UI). It is built for scrapers, not browsers:
+
+- **Bearer only, never a session.** The endpoint accepts `Authorization: Bearer` with either a read-only `vxr_` API token or the dedicated `LABWARDEN_METRICS_TOKEN` (at least 16 characters, compared in constant time on SHA-256 sums). A request holding only a valid admin session cookie is refused with 401 — a cookie is no proof that its holder meant to hand the data to a scraper, and a leaked browser session can never unlock it.
+- **Same throttling as API tokens.** Bad bearer tokens count against the client's address through the same lockout as the read endpoints, so a misconfigured scraper cannot guess its way in, and the token itself is never logged.
+- **Low cardinality by contract.** Label values come only from fixed lists (severities, host and image statuses, queue states) plus host *group* names — the one dynamic label, bounded by the fleet itself. No host names, target names, image names or vulnerability IDs ever become labels, so the series count stays flat and the output never carries the detail the dashboard pages show.
+- **Nothing extra leaks.** `GET /api/v1/system` reports only whether metrics are on and whether a dedicated token is set; the token value never appears in any response.
+
 **The browser is told to be strict.** Every page is sent with headers that:
 - only allow the dashboard's own scripts
 - block embedding the dashboard in other sites

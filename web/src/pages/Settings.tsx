@@ -586,6 +586,12 @@ function SystemPanel() {
               <ImageCheckStatus c={s.image_check} pending={s.queue.image_checks} />
             </DataList.ItemValue>
           </DataList.Item>
+          <DataList.Item>
+            <DataList.ItemLabel>Metrics</DataList.ItemLabel>
+            <DataList.ItemValue>
+              <MetricsStatus m={s.metrics} />
+            </DataList.ItemValue>
+          </DataList.Item>
         </DataList.Root>
       )}
     </Panel>
@@ -614,6 +620,23 @@ function ImageCheckStatus({ c, pending }: { c: SystemInfo["image_check"]; pendin
         With credentials: {c.with_credentials.length ? c.with_credentials.join(", ") : "none"}
       </Text>
     </Stack>
+  )
+}
+
+function MetricsStatus({ m }: { m: SystemInfo["metrics"] }) {
+  if (!m?.enabled)
+    return (
+      <Text color="fg.muted">
+        Off. Set <Code size="sm">LABWARDEN_METRICS=bearer</Code> to expose Prometheus metrics.
+      </Text>
+    )
+  return (
+    <Text>
+      <Mono>/metrics</Mono>{" "}
+      <Text as="span" color="fg.muted">
+        · Prometheus 0.0.4 · bearer token{m.dedicated_token ? " (or dedicated token)" : ""}
+      </Text>
+    </Text>
   )
 }
 

@@ -397,6 +397,11 @@ export interface SystemInfo {
     with_credentials: string[] // registry host names only
     last_checked: string
   }
+  metrics?: {
+    enabled: boolean
+    mode: string // "off" | "bearer"
+    dedicated_token: boolean
+  }
 }
 
 export interface Me {

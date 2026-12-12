@@ -136,6 +136,15 @@ func run(log *slog.Logger) error {
 	}
 	maxMB, _ := strconv.ParseInt(env("LABWARDEN_MAX_REPORT_MB", "256"), 10, 64)
 
+	metricsMode := env("LABWARDEN_METRICS", "off")
+	if metricsMode != "off" && metricsMode != "bearer" {
+		return errors.New(`LABWARDEN_METRICS must be "off" or "bearer"`)
+	}
+	metricsToken := os.Getenv("LABWARDEN_METRICS_TOKEN")
+	if metricsToken != "" && len(metricsToken) < 16 {
+		return errors.New("LABWARDEN_METRICS_TOKEN must be at least 16 characters")
+	}
+
 	var groups []string
 	for _, g := range strings.Split(os.Getenv("LABWARDEN_NOTIFY_GROUPS"), ",") {
 		if g = strings.TrimSpace(g); g != "" {
@@ -209,6 +218,7 @@ func run(log *slog.Logger) error {
 		Version: version, AdminPassword: adminPw, SessionKey: key,
 		CookieSecure: env("LABWARDEN_COOKIE_SECURE", "false") == "true", MaxReportMB: maxMB,
 		TrustedProxies: proxies, PublicURL: os.Getenv("LABWARDEN_PUBLIC_URL"),
+		MetricsMode: metricsMode, MetricsToken: metricsToken,
 	}, st, sc, q, nt, log, web.FS(), agent.FS)
 
 	_ = st.AddEvent(ctx, store.Event{Level: "info", Source: "system", Message: "LabWarden " + version + " started"})
