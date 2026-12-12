@@ -12,6 +12,7 @@ import {
   Flex,
   HStack,
   Heading,
+  IconButton,
   Input,
   Portal,
   SimpleGrid,
@@ -22,7 +23,7 @@ import {
   Text,
   Textarea,
 } from "@chakra-ui/react"
-import { LuContainer, LuKeyRound, LuPencil, LuTrash2 } from "react-icons/lu"
+import { LuContainer, LuDownload, LuKeyRound, LuPencil, LuTrash2 } from "react-icons/lu"
 import { api, type EventRow, type FindingRow, type HostRow, type ImageRow, type List, type ScanRow, type TargetRow } from "@/lib/api"
 import { ago, dateTime, interval, num } from "@/lib/format"
 import { useParamsState } from "@/lib/useParamsState"
@@ -360,6 +361,7 @@ function TargetsTable({ targets, hostId }: { targets: TargetRow[]; hostId: numbe
           <Header textAlign="end">Total</Header>
           <Header>Last scanned</Header>
           <Header>State</Header>
+          <Header textAlign="end">SBOM</Header>
         </Table.Row>
       </Table.Header>
       <Table.Body>
@@ -390,6 +392,19 @@ function TargetsTable({ targets, hostId }: { targets: TargetRow[]; hostId: numbe
                 <Badge colorPalette="green" variant="subtle" size="sm">
                   Active
                 </Badge>
+              )}
+            </Table.Cell>
+            <Table.Cell textAlign="end">
+              {!t.retired_at && t.has_sbom ? (
+                <Tooltip content="Download Syft JSON SBOM">
+                  <IconButton asChild size="xs" variant="ghost" aria-label={`Download SBOM for ${t.name}`}>
+                    <a href={`/api/v1/targets/${t.id}/sbom`} download>
+                      <LuDownload />
+                    </a>
+                  </IconButton>
+                </Tooltip>
+              ) : (
+                <Text color="fg.subtle">—</Text>
               )}
             </Table.Cell>
           </Table.Row>

@@ -34,6 +34,37 @@ func (s *Store) TargetSBOM(ctx context.Context, targetID int64) (sha string, m I
 	return sha, m, json.Unmarshal([]byte(meta), &m)
 }
 
+// TargetSBOMInfo is what the SBOM download endpoint needs: who the target
+// belongs to, whether it is retired, and the SHA-256 of its stored SBOM
+// ("" when none is stored).
+type TargetSBOMInfo struct {
+	HostName   string
+	TargetName string
+	SHA256     string
+	Retired    bool
+}
+
+// TargetSBOMExport looks up a target for the SBOM download. It returns
+// ErrNotFound when the target does not exist; a target without a stored
+// SBOM answers with SHA256 == "".
+func (s *Store) TargetSBOMExport(ctx context.Context, targetID int64) (*TargetSBOMInfo, error) {
+	var info TargetSBOMInfo
+	var sha, retired sql.NullString
+	err := s.r.QueryRowContext(ctx, `SELECT h.name, t.name, ts.sha256, t.retired_at
+		FROM targets t JOIN hosts h ON h.id = t.host_id
+		LEFT JOIN target_sboms ts ON ts.target_id = t.id
+		WHERE t.id = ?`, targetID).Scan(&info.HostName, &info.TargetName, &sha, &retired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	info.SHA256 = sha.String
+	info.Retired = retired.Valid
+	return &info, nil
+}
+
 // LiveSBOMTargets lists targets that are not retired and have an SBOM.
 func (s *Store) LiveSBOMTargets(ctx context.Context) ([]int64, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT ts.target_id FROM target_sboms ts
