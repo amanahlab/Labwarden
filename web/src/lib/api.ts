@@ -140,6 +140,23 @@ export interface LocationRow extends Counts {
   first_seen: string
 }
 
+export interface PackageRemediationRow extends Counts {
+  target_id: number
+  target_name: string
+  host_id: number
+  host_name: string
+  group: string
+  pkg_name: string
+  pkg_version: string
+  pkg_type: string
+  fix_versions: string
+  vulns: number
+  findings: number
+  kev: number
+  max_risk: number
+  score: number
+}
+
 export interface VulnDetail {
   id: string
   severity: Severity

@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react"
+import { Fragment, useMemo, useState } from "react"
 import { Link } from "react-router"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Badge, Button, Checkbox, HStack, IconButton, Link as CLink, Stack, Table, Text } from "@chakra-ui/react"
-import { LuDownload, LuServer, LuShieldCheck } from "react-icons/lu"
+import { Badge, Box, Button, Checkbox, HStack, IconButton, Link as CLink, Skeleton, Stack, Table, Text } from "@chakra-ui/react"
+import { LuChevronDown, LuChevronRight, LuDownload, LuServer, LuShieldCheck } from "react-icons/lu"
 import {
   api,
   qs,
@@ -12,6 +12,7 @@ import {
   type HostVulnRow,
   type List,
   type LocationRow,
+  type PackageRemediationRow,
   type Summary,
   type TriageRule,
   type TriageStatus,
@@ -62,6 +63,7 @@ const DEFAULTS = { view: "vulns", sort: "severity", order: "desc", status: "acti
 const FILTER_KEYS = ["q", "severity", "fix", "kev", "group", "pkg_type", "status", "new_days", "pkg_name", "host_id", "target_id", "location"]
 const TRIAGE_FILTER_KEYS = ["q", "scope", "status", "expired", "group", "host_id"]
 const TRIAGE_SORTS = new Set(["updated", "expiry", "severity", "vuln_id", "scope", "status"])
+const PACKAGE_FIX_OPTIONS: [string, string][] = [["all", "Any fix state"], ...FIX_OPTIONS]
 
 export function VulnerabilitiesPage() {
   const ps = useParamsState(DEFAULTS)
@@ -128,6 +130,12 @@ export function VulnerabilitiesPage() {
     enabled: view === "locations",
     placeholderData: keepPreviousData,
   })
+  const packages = useQuery({
+    queryKey: ["vuln-packages", params],
+    queryFn: () => api.get<List<PackageRemediationRow>>("/findings/by-package", params),
+    enabled: view === "packages",
+    placeholderData: keepPreviousData,
+  })
   const triage = useQuery({
     queryKey: ["triage", triageParams],
     queryFn: () => api.get<List<TriageRule>>("/triage", triageParams),
@@ -142,9 +150,11 @@ export function VulnerabilitiesPage() {
         ? hosts
         : view === "locations"
           ? locations
-          : view === "triaged"
-            ? triage
-            : vulns
+          : view === "packages"
+            ? packages
+            : view === "triaged"
+              ? triage
+              : vulns
   const activeFilterKeys = view === "triaged" ? TRIAGE_FILTER_KEYS : FILTER_KEYS
   const hasFilters = activeFilterKeys.some((k) => ps.sp.has(k))
 
@@ -174,12 +184,21 @@ export function VulnerabilitiesPage() {
         description={
           view === "triaged"
             ? "Active and expired triage rules across global, group, host and target scopes."
-            : "Every vulnerability Grype reported in the latest scan of each target."
+            : view === "packages"
+              ? "Packages ranked by remediation impact — upgrade one package to resolve multiple findings."
+              : "Every vulnerability Grype reported in the latest scan of each target."
         }
         actions={
           view !== "triaged" && (
             <Button asChild size="sm" variant="outline" bg="surface">
-              <a href={`/api/v1/vulnerabilities/export.csv${qs({ ...filters, sort: ps.sort, order: ps.order })}`}>
+              <a
+                href={`/api/v1/vulnerabilities/export.csv${qs({
+                  ...filters,
+                  fix: view === "packages" ? (filters.fix === "all" ? "" : filters.fix || "fixed") : filters.fix,
+                  sort: ps.sort,
+                  order: ps.order,
+                })}`}
+              >
                 <LuDownload /> Export CSV
               </a>
             </Button>
@@ -197,6 +216,7 @@ export function VulnerabilitiesPage() {
                 view: v,
                 sort: v === "triaged" ? "updated" : null,
                 order: null,
+                ...(v !== "packages" && filters.fix === "all" ? { fix: null } : {}),
                 ...(v === "triaged"
                   ? rawStatus === "active" || rawStatus === "all"
                     ? { status: null }
@@ -210,6 +230,7 @@ export function VulnerabilitiesPage() {
               { value: "findings", label: "By package instance", count: summary.data?.findings.total },
               { value: "hosts", label: "By host" },
               { value: "locations", label: "By location" },
+              { value: "packages", label: "By package" },
               { value: "triaged", label: "Exceptions" },
             ]}
           />
@@ -260,7 +281,14 @@ export function VulnerabilitiesPage() {
         <FilterBar>
           <KevToggle value={filters.kev} onChange={(v) => ps.set({ kev: v ? "true" : null })} />
           <SeverityChips value={filters.severity} onChange={(v) => ps.set({ severity: v })} />
-          <Select label="Fix state" value={filters.fix} onChange={(v) => ps.set({ fix: v })} options={FIX_OPTIONS} placeholder="Any fix state" w="36" />
+          <Select
+            label="Fix state"
+            value={filters.fix}
+            onChange={(v) => ps.set({ fix: v })}
+            options={view === "packages" ? PACKAGE_FIX_OPTIONS : FIX_OPTIONS}
+            placeholder={view === "packages" ? "Fixed (default)" : "Any fix state"}
+            w={view === "packages" ? "40" : "36"}
+          />
           <Select label="Triage status" value={filters.status} onChange={(v) => ps.set({ status: v })} options={STATUS_OPTIONS} w="52" />
           <Select label="Group" value={filters.group} onChange={(v) => ps.set({ group: v })} options={(groups.data ?? []).map((g) => g.name)} placeholder="All groups" w="36" />
           <Select
@@ -318,6 +346,12 @@ export function VulnerabilitiesPage() {
         </HStack>
       )}
 
+      {view === "packages" && !filters.fix && (
+        <Text textStyle="xs" color="fg.muted" mb="3">
+          Showing fixable package upgrades by default. Select &ldquo;Any fix state&rdquo; to include unfixable packages.
+        </Text>
+      )}
+
       {q.error && <ErrorBox error={q.error} />}
       {view === "findings" ? (
         <FindingTable ps={ps} data={findings.data} loading={findings.isPending} />
@@ -325,6 +359,8 @@ export function VulnerabilitiesPage() {
         <HostVulnTable ps={ps} data={hosts.data} loading={hosts.isPending} />
       ) : view === "locations" ? (
         <LocationTable ps={ps} data={locations.data} loading={locations.isPending} />
+      ) : view === "packages" ? (
+        <PackageTable ps={ps} data={packages.data} loading={packages.isPending} fix={filters.fix} status={filters.status} />
       ) : view === "triaged" ? (
         <ExceptionsTable sort={triageSort} order={ps.order} onSort={ps.toggleSort} data={triage.data} loading={triage.isPending} />
       ) : (
@@ -509,6 +545,220 @@ function LocationTable({ ps, data, loading }: { ps: PS; data?: List<LocationRow>
         )}
       </Table.Body>
     </DataTable>
+  )
+}
+
+function PackageTable({
+  ps,
+  data,
+  loading,
+  fix,
+  status,
+}: {
+  ps: PS
+  data?: List<PackageRemediationRow>
+  loading: boolean
+  fix: string
+  status: string
+}) {
+  const sh = { sort: ps.sort, order: ps.order, onSort: ps.toggleSort }
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const effectiveFix = fix === "all" ? "" : fix || "fixed"
+
+  const toggleRow = (key: string) => {
+    setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
+
+  const findingsHref = (r: PackageRemediationRow) =>
+    `/vulnerabilities${qs({
+      view: "findings",
+      target_id: r.target_id,
+      pkg_name: r.pkg_name,
+      fix: effectiveFix,
+      status: status && status !== "active" ? status : undefined,
+    })}`
+
+  return (
+    <DataTable minW="5xl">
+      <Table.Header>
+        <Table.Row>
+          <Header w="10" />
+          <SortHeader label="Package" k="package" {...sh} />
+          <SortHeader label="Upgrade to" k="fix" {...sh} />
+          <SortHeader label="Host & Target" k="host" {...sh} />
+          <SortHeader label="Severity" k="severity" {...sh} />
+          <SortHeader label="CVEs" k="vulns" textAlign="end" {...sh} />
+        </Table.Row>
+      </Table.Header>
+      <Table.Body>
+        {loading && <LoadingRows cols={6} />}
+        {data?.items.map((r) => {
+          const rowKey = `${r.target_id}:${r.pkg_name}:${r.pkg_version}:${r.pkg_type}`
+          const isExpanded = Boolean(expanded[rowKey])
+          const href = findingsHref(r)
+          return (
+            <Fragment key={rowKey}>
+              <Table.Row>
+                <Table.Cell>
+                  <IconButton
+                    size="2xs"
+                    variant="ghost"
+                    aria-label={isExpanded ? `Collapse findings for ${r.pkg_name}` : `Expand findings for ${r.pkg_name}`}
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleRow(rowKey)}
+                  >
+                    {isExpanded ? <LuChevronDown /> : <LuChevronRight />}
+                  </IconButton>
+                </Table.Cell>
+                <Table.Cell maxW="72">
+                  <Stack gap="0.5">
+                    <HStack gap="2" minW="0">
+                      <Text truncate fontWeight="semibold" title={r.pkg_name}>
+                        {r.pkg_name}
+                      </Text>
+                      {r.pkg_type && (
+                        <Badge variant="outline" size="sm" color="fg.muted" flexShrink={0}>
+                          {r.pkg_type}
+                        </Badge>
+                      )}
+                    </HStack>
+                    {r.pkg_version && (
+                      <Mono color="fg.muted" truncate maxW="64">
+                        {r.pkg_version}
+                      </Mono>
+                    )}
+                  </Stack>
+                </Table.Cell>
+                <Table.Cell maxW="56">
+                  {r.fix_versions ? (
+                    <Tooltip content={`Fixed in ${r.fix_versions}`}>
+                      <Badge colorPalette="green" variant="subtle" size="sm" maxW="52">
+                        <Mono truncate>{r.fix_versions}</Mono>
+                      </Badge>
+                    </Tooltip>
+                  ) : (
+                    <Text textStyle="xs" color="fg.muted">
+                      Version unspecified
+                    </Text>
+                  )}
+                </Table.Cell>
+                <Table.Cell maxW="56">
+                  <Stack gap="0">
+                    <CLink asChild fontWeight="medium">
+                      <Link to={`/hosts/${r.host_id}`}>{r.host_name}</Link>
+                    </CLink>
+                    <Text truncate textStyle="xs" color="fg.muted" title={r.target_name}>
+                      {r.target_name}
+                    </Text>
+                  </Stack>
+                </Table.Cell>
+                <Table.Cell>
+                  <HStack gap="2" align="center">
+                    <SeverityCounts counts={r} />
+                    {r.kev > 0 && <KevBadge count={r.kev} />}
+                  </HStack>
+                </Table.Cell>
+                <Table.Cell textAlign="end" fontVariantNumeric="tabular-nums">
+                  <CLink asChild fontWeight="medium">
+                    <Link to={href}>{num(r.vulns)}</Link>
+                  </CLink>
+                </Table.Cell>
+              </Table.Row>
+              {isExpanded && <PackageFindingsRow row={r} fix={effectiveFix} status={status} allHref={href} />}
+            </Fragment>
+          )
+        })}
+        {data && data.items.length === 0 && (
+          <Table.Row>
+            <Table.Cell colSpan={6}>
+              <Empty
+                icon={<LuShieldCheck />}
+                title="No packages match"
+                description={fix === "" ? 'Try removing some filters or selecting "Any fix state".' : "Try removing some filters."}
+              />
+            </Table.Cell>
+          </Table.Row>
+        )}
+      </Table.Body>
+    </DataTable>
+  )
+}
+
+function PackageFindingsRow({
+  row,
+  fix,
+  status,
+  allHref,
+}: {
+  row: PackageRemediationRow
+  fix: string
+  status: string
+  allHref: string
+}) {
+  const q = useQuery({
+    queryKey: ["pkg-findings", row.target_id, row.pkg_name, status, fix],
+    queryFn: () =>
+      api.get<List<FindingRow>>("/findings", {
+        target_id: row.target_id,
+        pkg_name: row.pkg_name,
+        fix,
+        status,
+        size: 50,
+      }),
+  })
+
+  return (
+    <Table.Row bg="bg.subtle" _hover={{ bg: "bg.subtle" }}>
+      <Table.Cell colSpan={6} py="3" ps="12" pe="4">
+        {q.isPending ? (
+          <Stack gap="2">
+            <Skeleton h="4" maxW="xl" />
+            <Skeleton h="4" maxW="lg" />
+          </Stack>
+        ) : q.error ? (
+          <ErrorBox error={q.error} />
+        ) : !q.data || q.data.items.length === 0 ? (
+          <Text textStyle="xs" color="fg.muted">
+            No matching findings.
+          </Text>
+        ) : (
+          <Stack gap="1.5">
+            {q.data.items.map((f) => (
+              <Box
+                key={f.id}
+                display="grid"
+                gridTemplateColumns={{ base: "1fr", md: "minmax(13rem, 1.4fr) 7rem minmax(9rem, 1fr) 8.5rem" }}
+                gap="2"
+                alignItems="center"
+              >
+                <HStack gap="2" minW="0">
+                  <CLink asChild fontWeight="semibold" fontFamily="mono" textStyle="xs">
+                    <Link to={`/vulnerabilities/${encodeURIComponent(f.vuln_id)}`}>{f.vuln_id}</Link>
+                  </CLink>
+                  {f.kev && <KevBadge />}
+                </HStack>
+                <Box>
+                  <SeverityBadge severity={f.severity} />
+                </Box>
+                <Box>
+                  <FixBadge state={f.fix_state} versions={f.fix_versions} />
+                </Box>
+                <Box>
+                  <TriageBadge status={f.status} />
+                </Box>
+              </Box>
+            ))}
+            {q.data.total > q.data.items.length && (
+              <Box pt="1">
+                <CLink asChild textStyle="xs" fontWeight="medium">
+                  <Link to={allHref}>View all findings ({num(q.data.total)})</Link>
+                </CLink>
+              </Box>
+            )}
+          </Stack>
+        )}
+      </Table.Cell>
+    </Table.Row>
   )
 }
 

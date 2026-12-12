@@ -699,3 +699,97 @@ func TestTriageScopesAndBulkAPI(t *testing.T) {
 		t.Fatalf("anonymous list: status %d, want 401", code)
 	}
 }
+
+func TestFindingsByPackage(t *testing.T) {
+	ts, st := newTestServer(t)
+	ingestFixture(t, st, "h1", "/")
+	ingestFixture(t, st, "h2", "/")
+
+	if code := getJSON(t, http.DefaultClient, ts.URL+"/api/v1/findings/by-package", nil); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: status %d, want 401", code)
+	}
+	c := login(t, ts, testPassword)
+	type row struct {
+		PkgName     string `json:"pkg_name"`
+		PkgVersion  string `json:"pkg_version"`
+		PkgType     string `json:"pkg_type"`
+		FixVersions string `json:"fix_versions"`
+		TargetID    int64  `json:"target_id"`
+		HostID      int64  `json:"host_id"`
+		Vulns       int    `json:"vulns"`
+		Findings    int    `json:"findings"`
+		KEV         int    `json:"kev"`
+		Score       int    `json:"score"`
+		Critical    int    `json:"critical"`
+		Total       int    `json:"total"`
+	}
+	var out struct {
+		Total int   `json:"total"`
+		Items []row `json:"items"`
+	}
+	// A bad sort key must fall back to the default ranking, not error or
+	// reach SQL.
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings/by-package?size=500&sort=x%3B+DROP+TABLE+findings", &out); code != http.StatusOK || out.Total == 0 {
+		t.Fatalf("by-package: status %d total %d", code, out.Total)
+	}
+	last := out.Items[0].Score
+	for _, r := range out.Items {
+		if r.PkgName == "" || r.PkgVersion == "" || r.PkgType == "" || r.TargetID == 0 || r.HostID == 0 ||
+			r.Vulns == 0 || r.Findings < r.Vulns {
+			t.Fatalf("remediation row: %+v", r)
+		}
+		if r.Score > last {
+			t.Fatalf("rows not ranked by score: %d after %d", r.Score, last)
+		}
+		last = r.Score
+	}
+	// The view defaults to fixable upgrades: every row names its fix versions.
+	for _, r := range out.Items {
+		if r.FixVersions == "" {
+			t.Fatalf("default view row without fix_versions: %+v", r)
+		}
+	}
+
+	// host_id filter.
+	var byHost struct {
+		Total int   `json:"total"`
+		Items []row `json:"items"`
+	}
+	hostID := out.Items[0].HostID
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings/by-package?size=500&host_id="+strconv.FormatInt(hostID, 10), &byHost); code != http.StatusOK || byHost.Total == 0 || byHost.Total >= out.Total {
+		t.Fatalf("host_id filter: status %d total %d (of %d)", code, byHost.Total, out.Total)
+	}
+	for _, r := range byHost.Items {
+		if r.HostID != hostID {
+			t.Fatalf("host_id filter returned host %d", r.HostID)
+		}
+	}
+
+	// severity + kev filters are accepted.
+	var filtered struct {
+		Total int   `json:"total"`
+		Items []row `json:"items"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings/by-package?size=500&severity=Critical", &filtered); code != http.StatusOK || filtered.Total == 0 {
+		t.Fatalf("severity filter: status %d total %d", code, filtered.Total)
+	}
+	for _, r := range filtered.Items {
+		if r.Critical == 0 || r.Total != r.Critical {
+			t.Fatalf("severity filter row: %+v", r)
+		}
+	}
+	var kevOnly struct {
+		Total int `json:"total"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings/by-package?kev=true", &kevOnly); code != http.StatusOK {
+		t.Fatalf("kev filter: status %d", code)
+	}
+
+	// fix=all lifts the fixed-only restriction.
+	var unfixed struct {
+		Total int `json:"total"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings/by-package?fix=all&size=500", &unfixed); code != http.StatusOK || unfixed.Total < out.Total {
+		t.Fatalf("fix=all: status %d total %d (< %d)", code, unfixed.Total, out.Total)
+	}
+}

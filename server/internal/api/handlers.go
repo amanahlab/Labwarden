@@ -253,6 +253,15 @@ func (s *Server) listVulnLocations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) listVulnPackages(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListVulnPackages(r.Context(), findingFilter(r), pageFrom(r))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out, err := s.st.ListHosts(r.Context(), store.HostFilter{

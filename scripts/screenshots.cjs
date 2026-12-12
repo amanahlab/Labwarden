@@ -27,13 +27,18 @@ async function ready() {
 
 async function main() {
   await ready()
-  const host = (await json("/api/v1/hosts?size=1")).items?.[0]
+  const hosts = (await json("/api/v1/hosts?size=25")).items || []
+  const host = hosts[0]
+  const dockerHost = hosts.find((h) => h.kind === "docker") || host
   const vuln = (await json("/api/v1/vulnerabilities?size=1")).items?.[0]
+  const scan = (await json("/api/v1/scans?size=1")).items?.[0]
 
   let routes = [
     ["overview", "/"],
     ["vulnerabilities", "/vulnerabilities"],
     ["findings", "/vulnerabilities?view=findings"],
+    ["packages", "/vulnerabilities?view=packages"],
+    ["exceptions", "/vulnerabilities?view=triaged"],
     ["hosts", "/hosts"],
     ["images", "/images"],
     ["scans", "/scans"],
@@ -43,7 +48,9 @@ async function main() {
     ["add-image", "/settings?sheet=add-image"],
   ]
   if (host) routes.push(["host", `/hosts/${host.id}`], ["host-edit", `/hosts/${host.id}?sheet=edit`])
+  if (dockerHost) routes.push(["host-images", `/hosts/${dockerHost.id}?tab=images`])
   if (vuln) routes.push(["vulnerability", `/vulnerabilities/${encodeURIComponent(vuln.id)}`], ["triage", `/vulnerabilities/${encodeURIComponent(vuln.id)}?sheet=triage`])
+  if (scan) routes.push(["scan-diff", `/scans?sheet=diff&scan=${scan.id}`])
   const only = (process.env.ROUTES || "").split(",").filter(Boolean)
   if (only.length) routes = routes.filter(([name]) => only.includes(name))
 
