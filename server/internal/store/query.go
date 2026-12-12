@@ -110,6 +110,8 @@ type FindingFilter struct {
 	Location string // exact package path; "" = any
 	Group    string
 	PkgType  string
+	PkgName  string
+	NewDays  int // only findings first seen within this many days; 0 = any
 	KEV      bool
 	Status   string
 }
@@ -140,6 +142,15 @@ func (f FindingFilter) apply(w *where) {
 	}
 	if f.PkgType != "" {
 		w.add("cf.pkg_type = ?", f.PkgType)
+	}
+	if f.PkgName != "" {
+		w.add("cf.pkg_name = ?", f.PkgName)
+	}
+	if f.NewDays > 0 {
+		if f.NewDays > 365 {
+			f.NewDays = 365
+		}
+		w.add("cf.first_seen >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)", fmt.Sprintf("-%d days", f.NewDays))
 	}
 	if f.KEV {
 		w.add("cf.kev = 1")

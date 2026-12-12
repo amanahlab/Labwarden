@@ -128,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/images/hosts", s.listImageHosts)
 			r.Get("/groups", s.listGroups)
 			r.Get("/scans", s.listScans)
+			r.Get("/scans/{id}/diff", s.scanDiff)
 			r.Get("/events", s.listEvents)
 			r.Get("/tokens", s.listTokens)
 			r.Post("/tokens", s.createToken)

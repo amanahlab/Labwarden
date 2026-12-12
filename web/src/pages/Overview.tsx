@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { Fragment, type ReactNode } from "react"
 import { Link } from "react-router"
 import { useQuery } from "@tanstack/react-query"
 import { Badge, Box, Button, Card, Flex, Grid, GridItem, HStack, Heading, Link as CLink, SegmentGroup, SimpleGrid, Skeleton, Stack, Table, Text } from "@chakra-ui/react"
@@ -34,10 +34,17 @@ function StatusBanner({ s }: { s: Summary }) {
   } else {
     headline = "Nothing urgent right now"
   }
-  const facts = [
+  const newLabel = `${plural(s.new_last_7d, "new finding", "new findings")} this week`
+  const facts: ReactNode[] = [
     `${plural(s.hosts, "host", "hosts")} and ${plural(s.targets, "scan target", "scan targets")}`,
     `last report ${ago(s.last_scan)}`,
-    `${plural(s.new_last_7d, "new finding", "new findings")} this week`,
+    s.new_last_7d > 0 ? (
+      <CLink asChild color="fg.muted" variant="underline" _hover={{ color: "fg" }}>
+        <Link to="/vulnerabilities?new_days=7">{newLabel}</Link>
+      </CLink>
+    ) : (
+      newLabel
+    ),
     `${plural(s.scans_24h, "scan", "scans")} in 24 h`,
   ]
   return (
@@ -47,7 +54,12 @@ function StatusBanner({ s }: { s: Summary }) {
           {headline}
         </Heading>
         <Text color="fg.muted" textStyle="sm" mt="1.5">
-          {facts.join(" · ")}
+          {facts.map((fact, i) => (
+            <Fragment key={i}>
+              {i > 0 && " · "}
+              {fact}
+            </Fragment>
+          ))}
         </Text>
       </Box>
       {action && (

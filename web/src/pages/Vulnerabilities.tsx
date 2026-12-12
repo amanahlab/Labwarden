@@ -31,7 +31,7 @@ import { KindTag } from "@/components/KindTag"
 import { FIX_OPTIONS, STATUS_OPTIONS } from "@/lib/options"
 
 const DEFAULTS = { view: "vulns", sort: "severity", order: "desc", status: "active", size: "25" }
-const FILTER_KEYS = ["q", "severity", "fix", "kev", "group", "pkg_type", "status", "host_id", "target_id", "location"]
+const FILTER_KEYS = ["q", "severity", "fix", "kev", "group", "pkg_type", "status", "new_days", "pkg_name", "host_id", "target_id", "location"]
 
 export function VulnerabilitiesPage() {
   const ps = useParamsState(DEFAULTS)
@@ -44,6 +44,8 @@ export function VulnerabilitiesPage() {
     group: ps.get("group"),
     pkg_type: ps.get("pkg_type"),
     status: ps.get("status"),
+    new_days: ps.get("new_days"),
+    pkg_name: ps.get("pkg_name"),
     host_id: ps.get("host_id"),
     target_id: ps.get("target_id"),
     location: ps.get("location"),
@@ -124,6 +126,23 @@ export function VulnerabilitiesPage() {
           placeholder="All ecosystems"
           w="36"
         />
+        <Select
+          label="First seen"
+          value={filters.new_days}
+          onChange={(v) => ps.set({ new_days: v })}
+          options={[
+            ["7", "New in 7 days"],
+            ["30", "New in 30 days"],
+            ["90", "New in 90 days"],
+          ]}
+          placeholder="Any time"
+          w="40"
+        />
+        {filters.pkg_name && (
+          <Button size="xs" variant="subtle" maxW="sm" title={filters.pkg_name} onClick={() => ps.set({ pkg_name: null })}>
+            <Text truncate>Package {filters.pkg_name}</Text> ✕
+          </Button>
+        )}
         {filters.host_id && (
           <Button size="xs" variant="subtle" onClick={() => ps.set({ host_id: null })}>
             Host #{filters.host_id} ✕

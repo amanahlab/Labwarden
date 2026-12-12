@@ -14,6 +14,13 @@ import (
 
 func findingFilter(r *http.Request) store.FindingFilter {
 	q := r.URL.Query()
+	newDays := qInt(r, "new_days", 0)
+	if newDays < 0 {
+		newDays = 0
+	}
+	if newDays > 365 {
+		newDays = 365
+	}
 	return store.FindingFilter{
 		Q:        strings.TrimSpace(q.Get("q")),
 		Severity: qList(r, "severity"),
@@ -24,6 +31,8 @@ func findingFilter(r *http.Request) store.FindingFilter {
 		Location: q.Get("location"),
 		Group:    q.Get("group"),
 		PkgType:  q.Get("pkg_type"),
+		PkgName:  strings.TrimSpace(q.Get("pkg_name")),
+		NewDays:  newDays,
 		KEV:      q.Get("kev") == "true",
 		Status:   q.Get("status"),
 	}
@@ -256,6 +265,20 @@ func (s *Server) listScans(w http.ResponseWriter, r *http.Request) {
 	out, err := s.st.ListScans(r.Context(), store.ScanFilter{
 		HostID: qInt64(r, "host_id"), TargetID: qInt64(r, "target_id"), Q: strings.TrimSpace(q.Get("q")), Source: q.Get("source"),
 	}, pageFrom(r))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) scanDiff(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	out, err := s.st.ScanDiff(r.Context(), id)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

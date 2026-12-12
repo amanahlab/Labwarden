@@ -221,7 +221,7 @@ export interface ScanRow extends Counts {
   target_name: string
   target_type: string
   source: string
-  run_id: string
+  run_id?: string
   grype_version: string
   db_built: string
   scanned_at: string
@@ -229,6 +229,31 @@ export interface ScanRow extends Counts {
   duration_ms: number
   new: number
   fixed: number
+}
+
+export interface DiffFinding {
+  vuln_id: string
+  severity: Severity
+  pkg_name: string
+  pkg_version: string
+  pkg_type: string
+  location: string
+  fix_state: string
+  fix_versions: string
+  kev: boolean
+  cvss: number
+  epss: number
+  risk: number
+  first_seen: string
+}
+
+export interface ScanDiff {
+  scan: ScanRow
+  previous_scan_id: number
+  available: boolean
+  reason?: string
+  added: DiffFinding[]
+  resolved: DiffFinding[]
 }
 
 export interface EventRow {
