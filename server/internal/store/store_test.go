@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amanahlab/labwarden/server/internal/eol"
 	"github.com/amanahlab/labwarden/server/internal/grype"
 )
 
@@ -37,6 +38,108 @@ func fixture(t *testing.T, name string) *grype.Report {
 		t.Fatal(err)
 	}
 	return rep
+}
+
+func TestSeedEOLCycles(t *testing.T) {
+	ctx, s := t.Context(), openTest(t)
+	seed, err := eol.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SeedEOLCycles(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	newer := eol.Cycle{Product: "debian", Cycle: "12", IsEOL: &no, Latest: "newer", FetchedAt: "2099-01-01T00:00:00Z"}
+	if err := s.UpsertEOLCycles(ctx, []eol.Cycle{newer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SeedEOLCycles(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	m, fetched, count, err := s.EOLCycleMap(ctx)
+	if err != nil || count != len(seed) || fetched != newer.FetchedAt {
+		t.Fatalf("cache: count=%d, fetched=%q, err=%v", count, fetched, err)
+	}
+	if c := m["debian|12"]; c.Latest != newer.Latest || c.IsEOL == nil || *c.IsEOL || c.EOLFrom != "" {
+		t.Fatalf("seed replaced newer cache: %+v", c)
+	}
+	if c := m["alpine-linux|3.12"]; c.IsEOL == nil || !*c.IsEOL || c.EOLFrom != "2022-05-01" {
+		t.Fatalf("missing embedded Alpine release: %+v", c)
+	}
+}
+
+func TestEOLInventory(t *testing.T) {
+	ctx, s := t.Context(), openTest(t)
+	soon := time.Now().UTC().AddDate(0, 0, 30).Format(time.DateOnly)
+	if err := s.SeedEOLCycles(ctx, []eol.Cycle{
+		{Product: "alpine-linux", Cycle: "3.12", EOLFrom: "2022-05-01"},
+		{Product: "debian", Cycle: "10", EOLFrom: "2024-06-30"},
+		{Product: "ubuntu", Cycle: "22.04", EOLFrom: soon},
+		{Product: "debian", Cycle: "12"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ingest := func(host, kind, os, distro, version string) *IngestResult {
+		t.Helper()
+		res, err := s.IngestReport(ctx, IngestMeta{Host: host, Kind: kind, OS: os, Target: "app"},
+			&grype.Report{Distro: grype.Distro{Name: distro, Version: version}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	docker := ingest("docker", "docker", "Alpine Linux v3.12", "alpine", "3.12")
+	central := ingest("central", "central", "Debian GNU/Linux 10", "ubuntu", "22.04")
+	vm := ingest("old", "vm", "Debian GNU/Linux 10 (buster)", "", "")
+	ingest("soon", "vm", "Ubuntu 22.04.1 LTS", "", "")
+	unknown := ingest("ambiguous", "vm", "Debian GNU/Linux 12", "debian", "10")
+	if _, err := s.w.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE id=?`, now(), unknown.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{docker.HostID, central.HostID, unknown.HostID} {
+		if h, err := s.GetHost(ctx, id); err != nil || h.EOL != nil {
+			t.Fatalf("unexpected host assessment: %+v, %v", h, err)
+		}
+	}
+	if h, err := s.GetHost(ctx, vm.HostID); err != nil || h.EOL == nil || h.EOL.State != "eol" {
+		t.Fatalf("VM host: %+v, %v", h, err)
+	}
+	targets, err := s.HostTargets(ctx, docker.HostID)
+	if err != nil || len(targets) != 1 || targets[0].EOL == nil || targets[0].EOL.State != "eol" {
+		t.Fatalf("Docker target: %+v, %v", targets, err)
+	}
+	// ListHosts eol filter includes hosts with matching host OS OR active targets.
+	for _, tc := range []struct {
+		filter string
+		want   []string
+	}{
+		{"eol", []string{"docker", "old"}},
+		{"approaching", []string{"central", "soon"}},
+		{"any", []string{"central", "docker", "old", "soon"}},
+	} {
+		hosts, err := s.ListHosts(ctx, HostFilter{EOL: tc.filter}, Page{Page: 1, Size: 10, Sort: "name", Order: "asc"})
+		if err != nil || hosts.Total != len(tc.want) || len(hosts.Items) != len(tc.want) {
+			t.Fatalf("filter %+v: %+v, %v", tc, hosts, err)
+		}
+		for i, name := range tc.want {
+			if hosts.Items[i].Name != name {
+				t.Fatalf("filter %s[%d]: got %q, want %q", tc.filter, i, hosts.Items[i].Name, name)
+			}
+		}
+	}
+	dockerHosts, err := s.ListHosts(ctx, HostFilter{Q: "docker", EOL: "eol"}, Page{Page: 1, Size: 10})
+	if err != nil || len(dockerHosts.Items) != 1 || dockerHosts.Items[0].EOL != nil || dockerHosts.Items[0].EOLTargets != 1 {
+		t.Fatalf("docker EOL host row = %+v, %v", dockerHosts, err)
+	}
+	sum, err := s.Summary(ctx)
+	if err != nil || sum.EOLHosts != 1 || sum.EOLTargets != 1 || sum.EOLApproachingHosts != 1 || sum.EOLApproachingTargets != 1 {
+		t.Fatalf("summary: %+v, %v", sum, err)
+	}
+	digest, err := s.DigestSummary(ctx, 7)
+	if err != nil || digest.EOLHosts != 1 || digest.EOLTargets != 1 {
+		t.Fatalf("digest: %+v, %v", digest, err)
+	}
 }
 
 func TestIngestAndQuery(t *testing.T) {

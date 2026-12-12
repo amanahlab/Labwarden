@@ -6,7 +6,7 @@
 // Queues:
 //   - scan: grype work, MaxWorkers bounds concurrent grype processes
 //   - index: one stored SBOM at a time, independent of scan admission
-//   - db:   vulnerability DB updates, one worker so there is never a second download
+//   - db:   vulnerability DB and EOL updates, one download at a time
 //   - maintenance: quick bookkeeping such as queueing due central targets
 //   - registry: upstream checks of running images, one at a time to stay
 //     gentle with registry rate limits
@@ -28,6 +28,7 @@ import (
 	"github.com/robfig/cron/v3"
 	_ "modernc.org/sqlite"
 
+	"github.com/amanahlab/labwarden/server/internal/eol"
 	"github.com/amanahlab/labwarden/server/internal/notify"
 	"github.com/amanahlab/labwarden/server/internal/sboms"
 	"github.com/amanahlab/labwarden/server/internal/scanner"
@@ -75,8 +76,9 @@ type Config struct {
 	MaxReportMB  int64        // indexing uses the same decompressed limit as uploads
 	MinFreeBytes uint64       // SubmitSBOM refuses uploads when the SBOM disk has less free
 
-	ImageChecker    ImageChecker  // nil turns image update checks off
-	ImageCheckEvery time.Duration // how often each running repository is checked (default 24 h)
+	ImageChecker    ImageChecker                               // nil turns image update checks off
+	ImageCheckEvery time.Duration                              // how often each running repository is checked (default 24 h)
+	FetchEOL        func(context.Context) ([]eol.Cycle, error) // nil for offline installs
 
 	Notifier *notify.Notifier // nil turns notification jobs off
 }
@@ -125,6 +127,7 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &centralScanWorker{sc: sc})
 	river.AddWorker(workers, &dbUpdateWorker{q: q})
+	river.AddWorker(workers, &eolUpdateWorker{q: q})
 	river.AddWorker(workers, &rematchWorker{q: q})
 	river.AddWorker(workers, &rematchAllWorker{q: q})
 	river.AddWorker(workers, &sbomGCWorker{q: q})
@@ -148,6 +151,16 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 		river.NewPeriodicJob(river.PeriodicInterval(5*time.Minute),
 			func() (river.JobArgs, *river.InsertOpts) { return PackageBackfillArgs{}, nil },
 			&river.PeriodicJobOpts{ID: "package_backfill", RunOnStart: true}),
+	}
+	if q.EOLCheckEnabled() {
+		weekly, err := WeeklyAt("04:00")
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		periodic = append(periodic, river.NewPeriodicJob(weekly,
+			func() (river.JobArgs, *river.InsertOpts) { return EOLUpdateArgs{}, nil },
+			&river.PeriodicJobOpts{ID: "eol_update"}))
 	}
 	if cfg.Scheduler {
 		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(time.Minute),

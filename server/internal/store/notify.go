@@ -245,6 +245,8 @@ type DigestStats struct {
 	OutdatedImages int
 	StaleHosts     int
 	FailingHosts   int
+	EOLHosts       int
+	EOLTargets     int
 }
 
 // DigestSummary counts new and fixed findings over the last days days and the
@@ -266,5 +268,13 @@ func (s *Store) DigestSummary(ctx context.Context, days int) (*DigestStats, erro
 		(SELECT COALESCE(SUM(`+hostStatusSQL+`='failing'),0) FROM hosts h)`,
 		since, since).Scan(&out.NewFindings, &out.FixedFindings, &out.OpenCritical, &out.OpenHigh,
 		&out.OpenKEV, &out.OutdatedImages, &out.StaleHosts, &out.FailingHosts)
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	lifecycle, err := s.EOLOverview(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.EOLHosts, out.EOLTargets = lifecycle.expired()
+	return out, nil
 }

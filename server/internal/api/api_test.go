@@ -22,6 +22,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/amanahlab/labwarden/server/internal/eol"
 	"github.com/amanahlab/labwarden/server/internal/grype"
 	"github.com/amanahlab/labwarden/server/internal/jobs"
 	"github.com/amanahlab/labwarden/server/internal/notify"
@@ -812,6 +813,71 @@ func bearerRequest(t *testing.T, ts *httptest.Server, method, path, tok, body, c
 	}
 	resp.Body.Close()
 	return resp.StatusCode
+}
+
+func TestEOLAPI(t *testing.T) {
+	ts, st := newTestServer(t)
+	ctx := t.Context()
+	seed, err := eol.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SeedEOLCycles(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	m := store.IngestMeta{Host: "expired", Kind: "vm", OS: "Debian GNU/Linux 10", Target: "app"}
+	rep := &grype.Report{Distro: grype.Distro{Name: "alpine", Version: "3.12"}}
+	if _, err := st.IngestReport(ctx, m, rep); err != nil {
+		t.Fatal(err)
+	}
+	ingestFixture(t, st, "other", "app")
+	_, token, err := st.CreateAPIToken(ctx, "lifecycle", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := ts.URL + "/api/v1"
+	if code := getJSON(t, http.DefaultClient, base+"/eol", nil); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous EOL access: %d", code)
+	}
+	if code := bearerRequest(t, ts, "GET", "/eol", token, "", ""); code != http.StatusOK {
+		t.Fatalf("read token EOL access: %d", code)
+	}
+	client := login(t, ts, testPassword)
+	var overview struct {
+		Hosts   []store.EOLHostRow
+		Targets []store.EOLTargetRow
+		Dataset struct {
+			RefreshEnabled *bool  `json:"refresh_enabled"`
+			FetchedAt      string `json:"fetched_at"`
+			Cycles         int
+		}
+	}
+	if code := getJSON(t, client, base+"/eol", &overview); code != http.StatusOK ||
+		len(overview.Hosts) != 1 || overview.Hosts[0].Name != "expired" || overview.Hosts[0].EOL.State != "eol" ||
+		len(overview.Targets) != 1 || overview.Targets[0].HostName != "expired" || overview.Targets[0].EOL.Product != "alpine-linux" ||
+		overview.Dataset.Cycles != len(seed) || overview.Dataset.FetchedAt == "" ||
+		overview.Dataset.RefreshEnabled == nil || *overview.Dataset.RefreshEnabled {
+		t.Fatalf("overview: %d %+v", code, overview)
+	}
+	var hosts store.List[store.HostRow]
+	if code := getJSON(t, client, base+"/hosts?eol=eol", &hosts); code != http.StatusOK ||
+		hosts.Total != 1 || len(hosts.Items) != 1 || hosts.Items[0].Name != "expired" || hosts.Items[0].EOL.State != "eol" {
+		t.Fatalf("hosts: %d %+v", code, hosts)
+	}
+	if code := getJSON(t, client, base+"/hosts?eol=other", nil); code != http.StatusBadRequest {
+		t.Fatalf("invalid filter: %d", code)
+	}
+	var system struct {
+		EOL struct {
+			Enabled   *bool
+			Cycles    int
+			FetchedAt string `json:"fetched_at"`
+		}
+	}
+	if code := getJSON(t, client, base+"/system", &system); code != http.StatusOK || system.EOL.Enabled == nil ||
+		*system.EOL.Enabled || system.EOL.Cycles != len(seed) || system.EOL.FetchedAt != overview.Dataset.FetchedAt {
+		t.Fatalf("system: %d %+v", code, system)
+	}
 }
 
 func TestPackageInventoryAPI(t *testing.T) {

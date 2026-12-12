@@ -6,7 +6,7 @@ web/dist/*
 coverage/
 
 # runtime data
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm

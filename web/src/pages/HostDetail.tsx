@@ -28,7 +28,7 @@ import { api, type EventRow, type FindingRow, type HostRow, type ImageRow, type 
 import { ago, dateTime, interval, num } from "@/lib/format"
 import { useParamsState } from "@/lib/useParamsState"
 import { useSheet } from "@/lib/useSheet"
-import { DataTable, Empty, ErrorBox, FilterBar, Header, HostStatusBadge, LoadingRows, Mono, Pager, Panel, SearchInput, Select, SeverityCounts, SortHeader } from "@/components/common"
+import { DataTable, Empty, EolBadge, ErrorBox, FilterBar, Header, HostStatusBadge, LoadingRows, Mono, Pager, Panel, SearchInput, Select, SeverityCounts, SortHeader } from "@/components/common"
 import { ClearFilters, KevToggle, SeverityChips, VulnerableToggle } from "@/components/filters"
 import { BuiltCell, DigestCell, ImageFindingsCell, NewestCell, StatusCell } from "@/components/images"
 import { IMAGE_STATUS_OPTIONS, imageRowKey } from "@/lib/images"
@@ -94,6 +94,7 @@ export function HostDetailPage() {
               {h.name}
             </Heading>
             <HostStatusBadge status={h.status} />
+            <EolBadge eol={h.eol} />
             <Badge variant="outline">{h.group}</Badge>
           </HStack>
           <HStack gap="4" color="fg.muted" textStyle="sm" wrap="wrap">
@@ -375,7 +376,12 @@ function TargetsTable({ targets, hostId }: { targets: TargetRow[]; hostId: numbe
               </Link>
             </Table.Cell>
             <Table.Cell color="fg.muted">{t.type}</Table.Cell>
-            <Table.Cell color="fg.muted">{t.distro || "—"}</Table.Cell>
+            <Table.Cell color="fg.muted">
+              <HStack gap="2" wrap="wrap">
+                <Text as="span">{t.distro || "—"}</Text>
+                <EolBadge eol={t.eol} />
+              </HStack>
+            </Table.Cell>
             <Table.Cell>{t.retired_at ? <Text color="fg.subtle">—</Text> : <SeverityCounts counts={t} />}</Table.Cell>
             <Table.Cell textAlign="end" fontVariantNumeric="tabular-nums">
               {t.retired_at ? "—" : num(t.total)}
