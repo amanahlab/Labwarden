@@ -793,3 +793,168 @@ func TestFindingsByPackage(t *testing.T) {
 		t.Fatalf("fix=all: status %d total %d (< %d)", code, unfixed.Total, out.Total)
 	}
 }
+
+// bearerRequest does a request with Authorization: Bearer tok and returns the status.
+func bearerRequest(t *testing.T, ts *httptest.Server, method, path, tok, body, contentType string) int {
+	t.Helper()
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req, _ := http.NewRequest(method, ts.URL+"/api/v1"+path, rdr)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestAPITokenScope(t *testing.T) {
+	ts, st := newTestServer(t)
+	ctx := context.Background()
+	ingestFixture(t, st, "h1", "/")
+
+	tok, plain, err := st.CreateAPIToken(ctx, "scraper", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(plain, "vxr_") || tok.Prefix != plain[:8] {
+		t.Fatalf("token = %+v", tok)
+	}
+	get := func(tok, path string) int {
+		return bearerRequest(t, ts, http.MethodGet, path, tok, "", "")
+	}
+
+	// A vxr_ token reads the GET allowlist.
+	for _, p := range []string{"/summary", "/vulnerabilities", "/findings/by-package", "/hosts", "/images", "/scans", "/triage"} {
+		if code := get(plain, p); code != http.StatusOK {
+			t.Errorf("GET %s with api token: status %d, want 200", p, code)
+		}
+	}
+	// It is refused on the session-only GET endpoints.
+	for _, p := range []string{"/tokens", "/agent-credentials", "/api-tokens", "/events", "/system", "/central-targets"} {
+		if code := get(plain, p); code != http.StatusUnauthorized {
+			t.Errorf("GET %s with api token: status %d, want 401", p, code)
+		}
+	}
+	// And on every mutation (they all live behind requireSession).
+	for _, m := range []struct {
+		method, path string
+	}{
+		{http.MethodPost, "/triage"}, {http.MethodPost, "/tokens"}, {http.MethodPost, "/api-tokens"},
+		{http.MethodDelete, "/hosts/1"}, {http.MethodPost, "/db/update"},
+	} {
+		if code := bearerRequest(t, ts, m.method, m.path, plain, `{}`, "application/json"); code != http.StatusUnauthorized && code != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s with api token: status %d, want 401/405", m.method, m.path, code)
+		}
+	}
+
+	// Admin CRUD over a session works, and the plaintext is only shown once.
+	c := login(t, ts, testPassword)
+	resp, err := c.Post(ts.URL+"/api/v1/api-tokens", "application/json", strings.NewReader(`{"name":"ui-made","ttl_hours":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Token struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"token"`
+		Value string `json:"value"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || !strings.HasPrefix(created.Value, "vxr_") || created.Token.Name != "ui-made" {
+		t.Fatalf("create: status %d token=%+v has_vxr=%v", resp.StatusCode, created.Token, strings.HasPrefix(created.Value, "vxr_"))
+	}
+	var list []struct {
+		ID   int64 `json:"id"`
+		Hash string `json:"hash"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/api-tokens", &list); code != http.StatusOK || len(list) != 2 {
+		t.Fatalf("list: status %d %+v", code, list)
+	}
+	for _, it := range list {
+		if it.Hash != "" {
+			t.Fatal("list leaks token hashes")
+		}
+	}
+	req, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/api-tokens/"+strconv.FormatInt(created.Token.ID, 10), nil)
+	if resp, err := c.Do(req); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke: %v %v", err, resp.Status)
+	} else {
+		resp.Body.Close()
+	}
+
+	// A revoked token is refused.
+	revTok, revPlain, err := st.CreateAPIToken(ctx, "to-revoke", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeAPIToken(ctx, revTok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code := get(revPlain, "/summary"); code != http.StatusUnauthorized {
+		t.Fatalf("revoked token: status %d, want 401", code)
+	}
+	// An expired token is refused (expires_at is stored at second
+	// resolution, so a nanosecond TTL is in the past a second later).
+	if _, expPlain, err := st.CreateAPIToken(ctx, "expired", time.Nanosecond); err != nil {
+		t.Fatal(err)
+	} else {
+		time.Sleep(1100 * time.Millisecond)
+		if code := get(expPlain, "/summary"); code != http.StatusUnauthorized {
+			t.Fatalf("expired token: status %d, want 401", code)
+		}
+	}
+
+	// Agent credentials and enrollment tokens are not api tokens.
+	cred := enroll(t, st, "h2")
+	for name, tok := range map[string]string{"agent credential": cred, "enrollment token": testToken, "garbage": "nonsense"} {
+		if code := get(tok, "/summary"); code != http.StatusUnauthorized {
+			t.Errorf("%s on /summary: status %d, want 401", name, code)
+		}
+	}
+
+	// Enough bad tokens lock the address out (429), but a valid token from
+	// the same address still gets through.
+	bad := "vxr_" + strings.Repeat("0", 64)
+	var code int
+	for i := 0; i < 20 && code != http.StatusTooManyRequests; i++ {
+		code = get(bad, "/summary")
+	}
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("repeated bad tokens: last status %d, want 429", code)
+	}
+	if code := get(plain, "/summary"); code != http.StatusOK {
+		t.Fatalf("valid token behind a locked-out address: status %d, want 200", code)
+	}
+
+	// A session still reads everything, including the session-only GETs.
+	for _, p := range []string{"/summary", "/tokens", "/events", "/system"} {
+		if code := getJSON(t, c, ts.URL+"/api/v1"+p, nil); code != http.StatusOK {
+			t.Errorf("GET %s with session: status %d, want 200", p, code)
+		}
+	}
+}
+
+func TestAPITokenCreateCrossOrigin(t *testing.T) {
+	ts, _ := newTestServer(t)
+	c := login(t, ts, testPassword)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/api-tokens", strings.NewReader(`{"name":"x"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin create: status %d, want 403", resp.StatusCode)
+	}
+}

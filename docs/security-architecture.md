@@ -18,13 +18,14 @@ LabWarden has three parts, and each one is only trusted as far as it needs to be
 - **Agents** run on your VMs and Docker hosts. They only *push* package lists to the dashboard. The dashboard never connects to an agent and never sends it commands, so even a compromised dashboard cannot run anything on your hosts.
 - **You**, the admin, use a single password to reach the dashboard.
 
-There are three kinds of secret, each with a narrow job:
+There are four kinds of secret, each with a narrow job:
 
 | Secret | Who holds it | What it can do | What it cannot do |
 |---|---|---|---|
 | Admin password | You | Everything in the web UI | — |
 | Enrollment token (`vxe_…`) | You, briefly, while installing an agent | Register a *new* host, within its expiry and use limit | Read anything, or report for any host |
 | Host credential (`vxa_…`) | One agent, created at enrollment | Report SBOMs, events and run status for **its own host only** | Read the dashboard, or speak for any other host |
+| API token (`vxr_…`) | A tool you choose (dashboard, scraper, CLI) | `GET` the read-only dashboard endpoints, within its expiry | Change anything, or read secrets, the event log or system status |
 
 ## Signing in to the dashboard
 
@@ -47,6 +48,16 @@ There are three kinds of secret, each with a narrow job:
 **Other websites cannot act on your behalf.** If you are signed in and visit a malicious page, that page cannot make your browser change anything in LabWarden: requests that come from another site are refused.
 
 **Little is shown before you sign in.** The health check (`/healthz`) only says whether the server is up, and the version number is only shown to signed-in users. That gives an outsider less to go on.
+
+### Read-only API tokens
+
+For tools that should see the dashboard without holding the admin password — a monitoring scraper, a reporting script, a second UI — Settings can issue a **read-only API token** (`vxr_…`). It is sent as `Authorization: Bearer vxr_…` and is deliberately weaker than a session:
+
+- **A fixed read-only allowlist.** It works only on `GET`/`HEAD` requests to the dashboard data endpoints (summary, trends, vulnerabilities, findings, hosts, images, groups, scans, triage). Anything that mutates, and the GETs that expose secrets or internals — `/tokens`, `/agent-credentials`, `/api-tokens`, `/events`, `/system`, `/central-targets` — still need a session and refuse a token with 401. The allowlist is affirmative: a new endpoint gets no token access until someone deliberately adds it.
+- **Stored hashed, scoped, revocable.** Like the other secrets, only a SHA-256 hash is kept, and the token is shown once. Each token can have an expiry and can be revoked in Settings; revocation and expiry are checked on every request.
+- **Throttled without punishing NAT.** An address that keeps presenting bad tokens is locked out for a while, logged without filling the event log, and the token itself is never logged. As with agent credentials, the lockout only refuses *bad* tokens: a valid token still gets through, so one misconfigured client cannot lock out the other tools behind the same NAT address or proxy. Recording a token's `last_used`/`last_ip` is throttled to at most once a minute per address, so a busy scraper never serializes the database's single writer.
+
+A token is better than handing out the password — it can only read, and revoking it doesn't end your sessions — but it still sees everything on the read endpoints, so give it an expiry and keep it over HTTPS like every other secret.
 
 **The browser is told to be strict.** Every page is sent with headers that:
 - only allow the dashboard's own scripts

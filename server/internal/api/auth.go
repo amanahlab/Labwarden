@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -91,6 +92,75 @@ func (s *Server) validSession(r *http.Request) bool {
 		s.log.Error("check session", "err", err)
 	}
 	return ok
+}
+
+// validAPIToken reports whether r carries a live vxr_ api token. The second
+// return is true when the client's address is locked out over bad tokens and
+// the request should be refused with 429 rather than 401. Like the agent
+// credential check, a valid token is let through even while its address is
+// locked out: the failures belong to the address, not to the client that
+// holds a good token behind the same NAT or proxy.
+func (s *Server) validAPIToken(r *http.Request) (valid, throttled bool) {
+	ip := s.clientIP(r)
+	tok := bearer(r)
+	if apiTokenRe.MatchString(tok) {
+		_, err := s.st.VerifyAPIToken(r.Context(), tok, ip)
+		if err == nil {
+			return true, false
+		}
+		if !errors.Is(err, store.ErrUnauthorized) {
+			s.log.Error("verify api token", "err", err)
+		}
+	}
+	// Bad token (or none of the vxr_ shape): a locked-out address is refused
+	// outright, otherwise the failure counts against it. The token itself is
+	// never logged.
+	if s.tokenLimiter.blocked(ip) > 0 {
+		return false, true
+	}
+	s.tokenLimiter.fail(ip)
+	s.log.Warn("rejected api token", "ip", ip, "path", r.URL.Path)
+	if s.tokenEvents.allow(ip) {
+		s.event(r, "warn", "auth", "", "", fmt.Sprintf("rejected api token from %s (further ones for %s are only logged to stdout)",
+			ip, rejectedTokenEvery))
+	}
+	return false, false
+}
+
+// requireRead guards the read-only GET allowlist: an admin session, or an
+// api token (vxr_…) sent as a bearer token. Anything that is not GET or HEAD
+// fails closed.
+func (s *Server) requireRead(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if !s.authEnabled() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "" {
+			valid, throttled := s.validAPIToken(r)
+			if throttled {
+				wait := s.tokenLimiter.blocked(s.clientIP(r))
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+				writeErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+				return
+			}
+			if !valid {
+				writeErr(w, http.StatusUnauthorized, "invalid api token")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !s.validSession(r) {
+			writeErr(w, http.StatusUnauthorized, "login required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) requireSession(next http.Handler) http.Handler {
