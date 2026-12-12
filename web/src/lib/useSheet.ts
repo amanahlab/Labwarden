@@ -5,27 +5,36 @@ import { useLocation, useNavigate, useSearchParams } from "react-router"
 // Back closes them. Opening adds a history entry. Closing steps back to the
 // entry before it when this hook made it; a sheet reached by a link has no
 // such entry, so there the parameter is dropped in place.
-export function useSheet(name: string) {
+export function useSheet(name: string, extraKeys?: readonly string[]) {
   const [sp, setSp] = useSearchParams()
   const navigate = useNavigate()
   const pushed = (useLocation().state as { sheet?: string } | null)?.sheet === name
   const open = sp.get("sheet") === name
+  const extraKeyStr = extraKeys?.join("\0") ?? ""
   // A second close before the URL has caught up must not go back twice.
   const closing = useRef(false)
   useEffect(() => {
     closing.current = false
   }, [open])
 
-  const show = useCallback(() => {
-    setSp(
-      (prev) => {
-        const n = new URLSearchParams(prev)
-        n.set("sheet", name)
-        return n
-      },
-      { state: { sheet: name } },
-    )
-  }, [name, setSp])
+  const showWith = useCallback(
+    (extra?: Record<string, string | number>) => {
+      setSp(
+        (prev) => {
+          const n = new URLSearchParams(prev)
+          n.set("sheet", name)
+          if (extra) {
+            for (const [k, v] of Object.entries(extra)) n.set(k, String(v))
+          }
+          return n
+        },
+        { state: { sheet: name } },
+      )
+    },
+    [name, setSp],
+  )
+
+  const show = useCallback(() => showWith(), [showWith])
 
   const hide = useCallback(() => {
     if (!open || closing.current) return
@@ -38,11 +47,14 @@ export function useSheet(name: string) {
       (prev) => {
         const n = new URLSearchParams(prev)
         n.delete("sheet")
+        if (extraKeyStr) {
+          for (const k of extraKeyStr.split("\0")) n.delete(k)
+        }
         return n
       },
       { replace: true },
     )
-  }, [open, pushed, navigate, setSp])
+  }, [open, pushed, navigate, setSp, extraKeyStr])
 
-  return { open, show, hide }
+  return { open, show, showWith, hide }
 }

@@ -1,5 +1,5 @@
 import { Link } from "react-router"
-import { Badge, Box, HStack, Link as CLink, Stack, Table, Text } from "@chakra-ui/react"
+import { Badge, Box, Button, HStack, Link as CLink, Stack, Table, Text } from "@chakra-ui/react"
 import { LuActivity, LuCircleAlert, LuInfo, LuScrollText, LuTriangleAlert, LuBug } from "react-icons/lu"
 import type { EventRow, List, ScanRow } from "@/lib/api"
 import { ago, dateTime, duration, num } from "@/lib/format"
@@ -9,7 +9,7 @@ import type { useParamsState } from "@/lib/useParamsState"
 
 type PS = ReturnType<typeof useParamsState>
 
-export function ScanTable({ data, loading, hideHost }: { data?: List<ScanRow>; loading?: boolean; hideHost?: boolean }) {
+export function ScanTable({ data, loading, hideHost, onDiff }: { data?: List<ScanRow>; loading?: boolean; hideHost?: boolean; onDiff?: (scanId: number) => void }) {
   const cols = hideHost ? 7 : 8
   return (
     <DataTable minW="5xl">
@@ -59,23 +59,51 @@ export function ScanTable({ data, loading, hideHost }: { data?: List<ScanRow>; l
               {num(s.total)}
             </Table.Cell>
             <Table.Cell>
-              <HStack gap="1">
-                {s.new > 0 && (
-                  <Badge colorPalette="yellow" variant="subtle" size="sm">
-                    +{s.new} new
-                  </Badge>
-                )}
-                {s.fixed > 0 && (
-                  <Badge colorPalette="green" variant="subtle" size="sm">
-                    −{s.fixed} fixed
-                  </Badge>
-                )}
-                {!s.new && !s.fixed && (
-                  <Text textStyle="xs" color="fg.subtle">
-                    no change
-                  </Text>
-                )}
-              </HStack>
+              {onDiff ? (
+                s.new > 0 || s.fixed > 0 ? (
+                  <Button size="xs" variant="ghost" px="1" onClick={() => onDiff(s.id)} aria-label={`Inspect scan diff for ${s.target_name}`}>
+                    <HStack gap="1">
+                      {s.new > 0 && (
+                        <Badge colorPalette="yellow" variant="subtle" size="sm">
+                          +{s.new} new
+                        </Badge>
+                      )}
+                      {s.fixed > 0 && (
+                        <Badge colorPalette="green" variant="subtle" size="sm">
+                          −{s.fixed} fixed
+                        </Badge>
+                      )}
+                    </HStack>
+                  </Button>
+                ) : (
+                  <HStack gap="1">
+                    <Text textStyle="xs" color="fg.subtle">
+                      no change
+                    </Text>
+                    <Button size="xs" variant="ghost" color="fg.muted" onClick={() => onDiff(s.id)} aria-label={`Inspect scan diff for ${s.target_name}`}>
+                      Diff
+                    </Button>
+                  </HStack>
+                )
+              ) : (
+                <HStack gap="1">
+                  {s.new > 0 && (
+                    <Badge colorPalette="yellow" variant="subtle" size="sm">
+                      +{s.new} new
+                    </Badge>
+                  )}
+                  {s.fixed > 0 && (
+                    <Badge colorPalette="green" variant="subtle" size="sm">
+                      −{s.fixed} fixed
+                    </Badge>
+                  )}
+                  {!s.new && !s.fixed && (
+                    <Text textStyle="xs" color="fg.subtle">
+                      no change
+                    </Text>
+                  )}
+                </HStack>
+              )}
             </Table.Cell>
             <Table.Cell>
               <Badge variant="outline" size="sm">

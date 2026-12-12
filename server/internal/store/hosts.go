@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -329,4 +331,103 @@ func (s *Store) ListScans(ctx context.Context, f ScanFilter, p Page) (*List[Scan
 		out.Items = append(out.Items, r)
 	}
 	return out, rows.Err()
+}
+
+// DiffFinding is one finding row in a scan diff.
+type DiffFinding struct {
+	VulnID      string  `json:"vuln_id"`
+	Severity    string  `json:"severity"`
+	PkgName     string  `json:"pkg_name"`
+	PkgVersion  string  `json:"pkg_version"`
+	PkgType     string  `json:"pkg_type"`
+	Location    string  `json:"location"`
+	FixState    string  `json:"fix_state"`
+	FixVersions string  `json:"fix_versions"`
+	KEV         bool    `json:"kev"`
+	CVSS        float64 `json:"cvss"`
+	EPSS        float64 `json:"epss"`
+	Risk        float64 `json:"risk"`
+	FirstSeen   string  `json:"first_seen"`
+}
+
+// ScanDiff compares a scan with the previous scan of the same target.
+// Available is false when there is no previous scan or its findings were
+// pruned by the two-scan retention policy.
+type ScanDiff struct {
+	Scan           ScanRow       `json:"scan"`
+	PreviousScanID int64         `json:"previous_scan_id"`
+	Available      bool          `json:"available"`
+	Reason         string        `json:"reason,omitempty"`
+	Added          []DiffFinding `json:"added"`
+	Resolved       []DiffFinding `json:"resolved"`
+}
+
+// diffCols lists the finding columns that make up a DiffFinding.
+const diffCols = `vuln_id, severity, pkg_name, pkg_version, pkg_type, location,
+	fix_state, fix_versions, kev, cvss_score, epss, risk, first_seen`
+
+const diffOrder = ` ORDER BY kev DESC, sev_rank DESC, risk DESC, vuln_id, pkg_name`
+
+func (s *Store) scanDiffFindings(ctx context.Context, scanID, otherID int64, inOther bool) ([]DiffFinding, error) {
+	q := `SELECT ` + diffCols + ` FROM findings f WHERE f.scan_id=? AND `
+	if !inOther {
+		q += `NOT `
+	}
+	q += `EXISTS (SELECT 1 FROM findings p WHERE p.scan_id=? AND p.vuln_id=f.vuln_id
+		AND p.pkg_name=f.pkg_name AND p.pkg_type=f.pkg_type AND p.location=f.location)` + diffOrder
+	rows, err := s.r.QueryContext(ctx, q, scanID, otherID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DiffFinding{}
+	for rows.Next() {
+		var d DiffFinding
+		if err := rows.Scan(&d.VulnID, &d.Severity, &d.PkgName, &d.PkgVersion, &d.PkgType, &d.Location,
+			&d.FixState, &d.FixVersions, &d.KEV, &d.CVSS, &d.EPSS, &d.Risk, &d.FirstSeen); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ScanDiff returns the findings added and resolved between scanID and the
+// previous scan of its target.
+func (s *Store) ScanDiff(ctx context.Context, scanID int64) (*ScanDiff, error) {
+	d := &ScanDiff{Added: []DiffFinding{}, Resolved: []DiffFinding{}}
+	var latest int64
+	err := s.r.QueryRowContext(ctx, `SELECT s.id, s.host_id, h.name, s.target_id, t.name, t.type, s.source, s.run_id, s.grype_version,
+		s.db_built, s.scanned_at, s.received_at, s.duration_ms, s.new_count, s.fixed_count,
+		s.critical, s.high, s.medium, s.low, s.negligible, s.unknown, s.total, s.fixable, t.latest_scan_id
+		FROM scans s JOIN hosts h ON h.id=s.host_id JOIN targets t ON t.id=s.target_id WHERE s.id=?`, scanID).Scan(
+		&d.Scan.ID, &d.Scan.HostID, &d.Scan.HostName, &d.Scan.TargetID, &d.Scan.TargetName, &d.Scan.TargetType,
+		&d.Scan.Source, &d.Scan.RunID, &d.Scan.GrypeVersion, &d.Scan.DBBuilt, &d.Scan.ScannedAt, &d.Scan.ReceivedAt,
+		&d.Scan.DurationMS, &d.Scan.New, &d.Scan.FixedCount,
+		&d.Scan.Critical, &d.Scan.High, &d.Scan.Medium, &d.Scan.Low, &d.Scan.Negligible, &d.Scan.Unknown,
+		&d.Scan.Total, &d.Scan.Fixable, &latest)
+	if err != nil {
+		return nil, err
+	}
+	err = s.r.QueryRowContext(ctx, `SELECT id FROM scans WHERE target_id=? AND id<? ORDER BY id DESC LIMIT 1`,
+		d.Scan.TargetID, scanID).Scan(&d.PreviousScanID)
+	if errors.Is(err, sql.ErrNoRows) {
+		d.Reason = "First scan of this target"
+		return d, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if scanID != latest {
+		d.Reason = "Findings for earlier scans are no longer retained (only the latest two scans per target keep per-finding details)"
+		return d, nil
+	}
+	if d.Added, err = s.scanDiffFindings(ctx, scanID, d.PreviousScanID, false); err != nil {
+		return nil, err
+	}
+	if d.Resolved, err = s.scanDiffFindings(ctx, d.PreviousScanID, scanID, false); err != nil {
+		return nil, err
+	}
+	d.Available = true
+	return d, nil
 }

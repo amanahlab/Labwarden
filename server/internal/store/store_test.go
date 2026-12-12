@@ -565,3 +565,187 @@ func TestCurrentFindingsPrecedenceAndExpiry(t *testing.T) {
 		t.Fatalf("DeleteHost altered global/group rules: count=%d err=%v", globalOrGroupLeft, err)
 	}
 }
+
+// findingKeys returns the diff identity (vuln_id|pkg_name|pkg_type|location)
+// of every finding of a scan.
+func findingKeys(t *testing.T, s *Store, scanID int64) map[string]bool {
+	t.Helper()
+	rows, err := s.r.QueryContext(context.Background(),
+		`SELECT vuln_id, pkg_name, pkg_type, location FROM findings WHERE scan_id=?`, scanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var v, n, ty, l string
+		if err := rows.Scan(&v, &n, &ty, &l); err != nil {
+			t.Fatal(err)
+		}
+		out[v+"|"+n+"|"+ty+"|"+l] = true
+	}
+	return out
+}
+
+func diffKeys(fs []DiffFinding) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range fs {
+		out[f.VulnID+"|"+f.PkgName+"|"+f.PkgType+"|"+f.Location] = true
+	}
+	return out
+}
+
+func wantKeys(in, notIn map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for k := range in {
+		if !notIn[k] {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func TestScanDiff(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	dir := fixture(t, "app-dir.json")
+	img := fixture(t, "alpine312.json")
+	m := IngestMeta{Host: "vm-1", Kind: "vm", Target: "/"}
+
+	r1, err := s.IngestReport(ctx, m, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.IngestReport(ctx, m, img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3, err := s.IngestReport(ctx, m, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First scan of a target has nothing to compare with.
+	d1, err := s.ScanDiff(ctx, r1.ScanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1.Available || d1.Reason != "First scan of this target" || d1.Added == nil || d1.Resolved == nil {
+		t.Fatalf("first scan diff: %+v", d1)
+	}
+	if d1.Scan.ID != r1.ScanID || d1.Scan.RunID != "" {
+		t.Fatalf("diff scan row: %+v", d1.Scan)
+	}
+
+	// Scan 2's findings were pruned when scan 3 landed (2-scan retention).
+	d2, err := s.ScanDiff(ctx, r2.ScanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2.Available || d2.PreviousScanID != r1.ScanID || !strings.HasPrefix(d2.Reason, "Findings for earlier scans") {
+		t.Fatalf("pruned scan diff: %+v", d2)
+	}
+
+	// The latest scan diffs against scan 2.
+	d3, err := s.ScanDiff(ctx, r3.ScanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d3.Available || d3.Reason != "" || d3.PreviousScanID != r2.ScanID {
+		t.Fatalf("latest diff: %+v", d3)
+	}
+	keys3, keys2 := findingKeys(t, s, r3.ScanID), findingKeys(t, s, r2.ScanID)
+	wantAdded, wantResolved := wantKeys(keys3, keys2), wantKeys(keys2, keys3)
+	if len(d3.Added) != len(wantAdded) || len(d3.Added) != r3.New {
+		t.Fatalf("added %d, want %d (new_count %d)", len(d3.Added), len(wantAdded), r3.New)
+	}
+	if len(d3.Resolved) != len(wantResolved) || len(d3.Resolved) != r3.Fixed {
+		t.Fatalf("resolved %d, want %d (fixed_count %d)", len(d3.Resolved), len(wantResolved), r3.Fixed)
+	}
+	for name, got := range map[string]map[string]bool{"added": diffKeys(d3.Added), "resolved": diffKeys(d3.Resolved)} {
+		want := wantAdded
+		if name == "resolved" {
+			want = wantResolved
+		}
+		for k := range got {
+			if !want[k] {
+				t.Fatalf("%s has unexpected finding %s", name, k)
+			}
+		}
+	}
+	for _, f := range append(append([]DiffFinding{}, d3.Added...), d3.Resolved...) {
+		if f.VulnID == "" || f.Severity == "" || f.PkgName == "" || f.FirstSeen == "" {
+			t.Fatalf("diff finding missing fields: %+v", f)
+		}
+	}
+
+	if _, err := s.ScanDiff(ctx, 99999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown scan: err = %v", err)
+	}
+}
+
+func TestFindingFilterNewDaysAndPkgName(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	m := IngestMeta{Host: "vm-1", Kind: "vm", Target: "/"}
+	if _, err := s.IngestReport(ctx, m, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := s.ListFindings(ctx, FindingFilter{}, Page{Size: 500})
+	if err != nil || all.Total == 0 {
+		t.Fatalf("findings: %v %+v", err, all)
+	}
+	pkg := all.Items[0].PkgName
+
+	// pkg_name is an exact match.
+	byPkg, err := s.ListFindings(ctx, FindingFilter{PkgName: pkg}, Page{Size: 500})
+	if err != nil || byPkg.Total == 0 || byPkg.Total > all.Total {
+		t.Fatalf("pkg_name filter: %v total=%d", err, byPkg.Total)
+	}
+	for _, f := range byPkg.Items {
+		if f.PkgName != pkg {
+			t.Fatalf("pkg_name filter returned %q", f.PkgName)
+		}
+	}
+	vl, err := s.ListVulns(ctx, FindingFilter{PkgName: pkg}, Page{Size: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pkgInstances int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM current_findings WHERE pkg_name=?`, pkg).Scan(&pkgInstances); err != nil {
+		t.Fatal(err)
+	}
+	vlInst := 0
+	for _, v := range vl.Items {
+		vlInst += v.Instances
+	}
+	if vlInst != pkgInstances {
+		t.Fatalf("ListVulns pkg_name instances %d, want %d", vlInst, pkgInstances)
+	}
+
+	// Every finding is fresh: new_days=1 keeps all of them.
+	fresh, err := s.ListFindings(ctx, FindingFilter{NewDays: 1}, Page{Size: 500})
+	if err != nil || fresh.Total != all.Total {
+		t.Fatalf("new_days=1: total %d, want %d (err %v)", fresh.Total, all.Total, err)
+	}
+
+	// Age one finding beyond a week.
+	old := all.Items[0].ID
+	if _, err := s.w.ExecContext(ctx, `UPDATE findings SET first_seen=strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 days') WHERE id=?`, old); err != nil {
+		t.Fatal(err)
+	}
+	wk, err := s.ListFindings(ctx, FindingFilter{NewDays: 7}, Page{Size: 500})
+	if err != nil || wk.Total != all.Total-1 {
+		t.Fatalf("new_days=7: total %d, want %d (err %v)", wk.Total, all.Total-1, err)
+	}
+	for _, f := range wk.Items {
+		if f.ID == old {
+			t.Fatal("aged finding passed new_days=7")
+		}
+	}
+	mo, err := s.ListFindings(ctx, FindingFilter{NewDays: 30}, Page{Size: 500})
+	if err != nil || mo.Total != all.Total {
+		t.Fatalf("new_days=30: total %d, want %d (err %v)", mo.Total, all.Total, err)
+	}
+}

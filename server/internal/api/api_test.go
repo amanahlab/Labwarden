@@ -423,3 +423,84 @@ func TestUpdateDBNowIsQueuedOnce(t *testing.T) {
 		t.Fatalf("system: status %d, next_db_update %q", code, sys.Queue.NextDBUpdate)
 	}
 }
+
+func TestScanDiffAndFindingFilters(t *testing.T) {
+	ts, st := newTestServer(t)
+	ingestFixture(t, st, "h1", "/")
+	ingestFixture(t, st, "h1", "/") // second scan makes a diff available
+	c := login(t, ts, testPassword)
+
+	var scans struct {
+		Items []struct {
+			ID    int64  `json:"id"`
+			RunID string `json:"run_id"`
+		} `json:"items"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/scans?target_id=0", &scans); code != http.StatusOK || len(scans.Items) != 2 {
+		t.Fatalf("scans: status %d items %d", code, len(scans.Items))
+	}
+	latest, prev := scans.Items[0].ID, scans.Items[1].ID // received_at sort is newest first
+	if scans.Items[0].RunID != "r1" {
+		t.Fatalf("run_id = %q, want r1", scans.Items[0].RunID)
+	}
+
+	resp, err := c.Get(ts.URL + "/api/v1/scans/" + strconv.FormatInt(latest, 10) + "/diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("diff: status %d", resp.StatusCode)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var diff store.ScanDiff
+	if err := json.Unmarshal(raw["scan"], &diff.Scan); err != nil {
+		t.Fatal(err)
+	}
+	var available bool
+	if err := json.Unmarshal(raw["available"], &available); err != nil {
+		t.Fatal(err)
+	}
+	var prevID int64
+	if err := json.Unmarshal(raw["previous_scan_id"], &prevID); err != nil {
+		t.Fatal(err)
+	}
+	if !available || prevID != prev || diff.Scan.ID != latest {
+		t.Fatalf("diff: available=%v prev=%d scan=%d, want available prev=%d scan=%d", available, prevID, diff.Scan.ID, prev, latest)
+	}
+	for _, k := range []string{"added", "resolved"} { // [] not null, even when empty
+		if string(raw[k]) != "[]" {
+			t.Fatalf("%s = %s, want []", k, raw[k])
+		}
+	}
+
+	if code := getJSON(t, c, ts.URL+"/api/v1/scans/abc/diff", nil); code != http.StatusBadRequest {
+		t.Fatalf("bad id: status %d, want 400", code)
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/scans/99999/diff", nil); code != http.StatusNotFound {
+		t.Fatalf("unknown id: status %d, want 404", code)
+	}
+	if code := getJSON(t, http.DefaultClient, ts.URL+"/api/v1/scans/1/diff", nil); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: status %d, want 401", code)
+	}
+
+	var findings struct {
+		Total int `json:"total"`
+		Items []struct {
+			PkgName string `json:"pkg_name"`
+		} `json:"items"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings?size=1", &findings); code != http.StatusOK || findings.Total == 0 {
+		t.Fatalf("findings: status %d total %d", code, findings.Total)
+	}
+	pkg := url.QueryEscape(findings.Items[0].PkgName)
+	var filtered struct {
+		Total int `json:"total"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings?new_days=7&pkg_name="+pkg, &filtered); code != http.StatusOK || filtered.Total == 0 {
+		t.Fatalf("new_days+pkg_name: status %d total %d", code, filtered.Total)
+	}
+}

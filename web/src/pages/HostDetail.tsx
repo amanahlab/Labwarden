@@ -35,6 +35,7 @@ import { AgentOutdatedBadge } from "@/components/AgentOutdated"
 import { agentOutdated, agentUpdateHint, useCurrentAgentVersion } from "@/lib/agentVersion"
 import { FIX_OPTIONS, STATUS_OPTIONS } from "@/lib/options"
 import { EventTable, ScanTable } from "@/components/tables"
+import { ScanDiffSheet } from "@/components/ScanDiffSheet"
 import { SeverityDonut } from "@/components/charts"
 import { Sheet, SheetBody, SheetFooter } from "@/components/Sheet"
 import { toaster } from "@/components/ui/toaster"
@@ -252,14 +253,19 @@ function TargetsTable({ targets, hostId }: { targets: TargetRow[]; hostId: numbe
   )
 }
 
+const DIFF_KEYS = ["scan"] as const
+
 function HostScans({ hostId, ps }: { hostId: number; ps: PS }) {
+  const diff = useSheet("diff", DIFF_KEYS)
+  const scanId = Number(ps.get("scan")) || 0
   const params = { host_id: hostId, page: ps.page, size: ps.size }
   const q = useQuery({ queryKey: ["scans", params], queryFn: () => api.get<List<ScanRow>>("/scans", params), placeholderData: keepPreviousData })
   return (
     <>
       {q.error && <ErrorBox error={q.error} />}
-      <ScanTable data={q.data} loading={q.isPending} hideHost />
+      <ScanTable data={q.data} loading={q.isPending} hideHost onDiff={(id) => diff.showWith({ scan: id })} />
       <Pager total={q.data?.total ?? 0} page={ps.page} size={ps.size} onPage={(p) => ps.set({ page: p })} onSize={(s) => ps.set({ size: s })} />
+      <ScanDiffSheet scanId={scanId} open={diff.open && scanId > 0} onClose={diff.hide} />
     </>
   )
 }
