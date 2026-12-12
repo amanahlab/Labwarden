@@ -40,6 +40,13 @@ type Config struct {
 	// on it pass the cross-origin check even when a proxy rewrites Host, and
 	// an https one marks the session cookie Secure on requests for its host.
 	PublicURL string
+	// MetricsMode is "off" (default) or "bearer": serve /metrics behind a
+	// bearer credential. Anything else is refused at startup.
+	MetricsMode string
+	// MetricsToken is an optional dedicated bearer token for /metrics
+	// (LABWARDEN_METRICS_TOKEN). A vxr_ api token also works. It is never
+	// logged or sent in a response.
+	MetricsToken string
 }
 
 type Server struct {
@@ -91,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	r.Use(middleware.Recoverer, s.accessLog, s.securityHeaders, s.crossOriginProtection().Handler)
 
 	r.Get("/healthz", s.health)
+	r.Get("/metrics", s.metricsHandler)
 	r.Get("/install.sh", s.agentFile("install.sh"))
 	r.Get("/agent/labwarden-agent.sh", s.agentFile("labwarden-agent.sh"))
 

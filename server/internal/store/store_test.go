@@ -1445,3 +1445,76 @@ func TestAPITokens(t *testing.T) {
 		t.Fatalf("revoked_at not reflected in list: %+v", list)
 	}
 }
+
+// TestMetricsSnapshot reconciles the /metrics counts with Summary and checks
+// the group, host, target and image series.
+func TestMetricsSnapshot(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+
+	snap, err := s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Findings.Total != 0 || snap.Vulnerabilities.Total != 0 || snap.Targets != 0 || len(snap.Groups) != 0 {
+		t.Fatalf("empty fleet snapshot: %+v", snap)
+	}
+	if snap.Hosts["ok"] != 0 || snap.Hosts["stale"] != 0 || snap.Hosts["failing"] != 0 {
+		t.Fatalf("empty hosts: %+v", snap.Hosts)
+	}
+	for _, st := range ImageStatuses {
+		if _, ok := snap.Images[st]; !ok {
+			t.Fatalf("image status %q missing from snapshot", st)
+		}
+	}
+
+	dir := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Group: "lab", Target: "/"}, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-2", Kind: "vm", Group: "prod", Target: "/"}, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-1", Kind: "docker", Group: "prod", Target: "nginx:1"}, fixture(t, "alpine312.json")); err != nil {
+		t.Fatal(err)
+	}
+	img := ContainerImage{Container: "app", Ref: "myapp", ImageID: "sha256:" + strings.Repeat("2", 64)}
+	if err := s.ReplaceHostImages(ctx, "docker-1", []ContainerImage{img}); err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := s.Summary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err = s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Findings != sum.Findings {
+		t.Fatalf("findings %+v != summary %+v", snap.Findings, sum.Findings)
+	}
+	if snap.Vulnerabilities != sum.Unique {
+		t.Fatalf("unique %+v != summary %+v", snap.Vulnerabilities, sum.Unique)
+	}
+	if snap.KEV != sum.KEV || snap.Targets != sum.Targets {
+		t.Fatalf("kev %d/%d targets %d/%d", snap.KEV, sum.KEV, snap.Targets, sum.Targets)
+	}
+	if snap.Hosts["ok"] != 3 || snap.Hosts["stale"] != 0 || snap.Hosts["failing"] != 0 {
+		t.Fatalf("hosts: %+v", snap.Hosts)
+	}
+	// Groups carry every group (no LIMIT) sorted by name.
+	if len(snap.Groups) != 2 || snap.Groups[0].Name != "lab" || snap.Groups[1].Name != "prod" {
+		t.Fatalf("groups: %+v", snap.Groups)
+	}
+	groupSum := 0
+	for _, g := range snap.Groups {
+		groupSum += g.Count
+	}
+	if groupSum != snap.Findings.Total {
+		t.Fatalf("group total %d != findings %d", groupSum, snap.Findings.Total)
+	}
+	if snap.Images["local"] != 1 {
+		t.Fatalf("images: %+v", snap.Images)
+	}
+}
