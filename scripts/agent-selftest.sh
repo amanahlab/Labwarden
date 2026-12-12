@@ -273,7 +273,7 @@ docker_api() { # docker_api <path> -o <file>: the stream is $EXPORT
 	cp "$WORK/$EXPORT" "$3"
 }
 unpack() { # unpack <export> [PATH prefix]: export_container into a fresh dir
-	rm -rf "$WORK/root"
+	rm -rf "${WORK:?}/root"
 	EXPORT=$1 PATH="${2:+$2:}$WORK/stub:$PATH" export_container c1 "$WORK/root"
 }
 check "export_container unpacks a valid export" 0 sh -c "$(sed -n '/^export_container()/,/^}/p' agent/labwarden-agent.sh)
