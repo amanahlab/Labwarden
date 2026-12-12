@@ -270,6 +270,11 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		if err := st.PruneSessions(ctx, api.SessionIdleTimeout); err != nil && ctx.Err() == nil {
 			log.Error("prune sessions", "err", err)
 		}
+		if n, err := st.PruneExpiredTriage(ctx, 30); err != nil && ctx.Err() == nil {
+			log.Error("prune expired triage rules", "err", err)
+		} else if n > 0 {
+			log.Info("pruned expired triage rules", "count", n)
+		}
 		select {
 		case <-ctx.Done():
 			return

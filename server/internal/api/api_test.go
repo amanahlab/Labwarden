@@ -504,3 +504,198 @@ func TestScanDiffAndFindingFilters(t *testing.T) {
 		t.Fatalf("new_days+pkg_name: status %d total %d", code, filtered.Total)
 	}
 }
+
+// putTriage is a small helper for the triage endpoints.
+func putTriage(t *testing.T, c *http.Client, url string, body any) (int, map[string]any) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPut, url, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func firstVulnID(t *testing.T, c *http.Client, ts *httptest.Server) string {
+	t.Helper()
+	var vulns struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities?size=1&status=all", &vulns); code != http.StatusOK || len(vulns.Items) == 0 {
+		t.Fatalf("vulnerabilities: status %d", code)
+	}
+	return vulns.Items[0].ID
+}
+
+func TestTriageScopesAndBulkAPI(t *testing.T) {
+	ts, st := newTestServer(t)
+	ingestFixture(t, st, "h1", "/")
+	c := login(t, ts, testPassword)
+	vid := firstVulnID(t, c, ts)
+
+	// Find the host/target ids the ingest created.
+	var host struct {
+		Host struct {
+			ID int64 `json:"id"`
+		} `json:"host"`
+		Targets []struct {
+			ID int64 `json:"id"`
+		} `json:"targets"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/hosts/1", &host); code != http.StatusOK || host.Host.ID == 0 || len(host.Targets) == 0 {
+		t.Fatalf("host detail: status %d %+v", code, host)
+	}
+	targetID := host.Targets[0].ID
+	future := time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+
+	// Backward-compatible body: host_id + status.
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"host_id": host.Host.ID, "status": "acknowledged", "note": "looking"}); code != http.StatusOK {
+		t.Fatalf("host triage: status %d", code)
+	}
+	// Target scope with an expiry.
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"target_id": targetID, "status": "ignored", "expires_at": future}); code != http.StatusOK {
+		t.Fatalf("target triage: status %d", code)
+	}
+	// Group scope.
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"scope": "group", "group": "default", "status": "false_positive"}); code != http.StatusOK {
+		t.Fatalf("group triage: status %d", code)
+	}
+	// Rejections: past expiry, nonexistent host, bad status, bad scope.
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"status": "ignored", "expires_at": past}); code != http.StatusBadRequest {
+		t.Fatalf("past expiry: status %d, want 400", code)
+	}
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"host_id": 9999, "status": "ignored"}); code != http.StatusBadRequest {
+		t.Fatalf("unknown host: status %d, want 400", code)
+	}
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"status": "meh"}); code != http.StatusBadRequest {
+		t.Fatalf("bad status: status %d, want 400", code)
+	}
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"scope": "universe", "status": "ignored"}); code != http.StatusBadRequest {
+		t.Fatalf("bad scope: status %d, want 400", code)
+	}
+
+	// The vuln detail now carries its rules.
+	var detail struct {
+		Rules []struct {
+			Scope     string `json:"scope"`
+			Status    string `json:"status"`
+			ExpiresAt string `json:"expires_at"`
+		} `json:"triage_rules"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid, &detail); code != http.StatusOK || len(detail.Rules) != 3 {
+		t.Fatalf("vuln detail rules: status %d %+v", code, detail.Rules)
+	}
+	if detail.Rules[0].Scope != "group" && detail.Rules[len(detail.Rules)-1].Scope != "target" {
+		t.Fatalf("rule order: %+v", detail.Rules)
+	}
+	var hasExpiry bool
+	for _, r := range detail.Rules {
+		if r.ExpiresAt != "" {
+			hasExpiry = true
+		}
+	}
+	if !hasExpiry {
+		t.Fatalf("no rule carries expires_at: %+v", detail.Rules)
+	}
+
+	// The rules list endpoint.
+	var list struct {
+		Total int `json:"total"`
+		Items []struct {
+			ID         int64  `json:"id"`
+			Scope      string `json:"scope"`
+			ScopeLabel string `json:"scope_label"`
+		} `json:"items"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/triage?scope=target&sort=expiry", &list); code != http.StatusOK || list.Total != 1 {
+		t.Fatalf("triage list: status %d %+v", code, list)
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/triage?expired=false", &list); code != http.StatusOK || list.Total != 3 {
+		t.Fatalf("expired=false: status %d total %d", code, list.Total)
+	}
+	ruleID := list.Items[0].ID
+
+	// Bulk: one known vuln plus a missing one.
+	resp, err := c.Post(ts.URL+"/api/v1/triage", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"vuln_ids":[%q,"CVE-MISSING"],"status":"ignored"}`, vid)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bulk struct {
+		Applied int      `json:"applied"`
+		Skipped []string `json:"skipped"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&bulk)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || bulk.Applied != 1 || len(bulk.Skipped) != 1 || bulk.Skipped[0] != "CVE-MISSING" {
+		t.Fatalf("bulk: status %d %+v", resp.StatusCode, bulk)
+	}
+	resp, err = c.Post(ts.URL+"/api/v1/triage", "application/json", strings.NewReader(`{"vuln_ids":[],"status":"ignored"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty bulk: status %d, want 400", resp.StatusCode)
+	}
+	// Cross-site POST is refused even with a session.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/triage",
+		strings.NewReader(fmt.Sprintf(`{"vuln_ids":[%q],"status":"ignored"}`, vid)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err = c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site bulk: status %d, want 403", resp.StatusCode)
+	}
+
+	// Delete a rule: 200, then 404; a bad id is 400.
+	req, _ = http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/triage/"+strconv.FormatInt(ruleID, 10), nil)
+	resp, err = c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete rule: status %d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/triage/"+strconv.FormatInt(ruleID, 10), nil)
+	resp, err = c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("delete again: status %d, want 404", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/triage/abc", nil)
+	resp, err = c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad id: status %d, want 400", resp.StatusCode)
+	}
+	if code := getJSON(t, http.DefaultClient, ts.URL+"/api/v1/triage", nil); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous list: status %d, want 401", code)
+	}
+}

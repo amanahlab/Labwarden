@@ -115,14 +115,24 @@ func (s *Server) getVuln(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"vulnerability": v, "affected": affected.Items, "affected_total": affected.Total})
+	rules, err := s.st.VulnTriageRules(r.Context(), id)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"vulnerability": v, "affected": affected.Items,
+		"affected_total": affected.Total, "triage_rules": rules})
 }
 
 func (s *Server) setTriage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		HostID int64  `json:"host_id"`
-		Status string `json:"status"`
-		Note   string `json:"note"`
+		Scope     string `json:"scope"`
+		HostID    int64  `json:"host_id"`
+		TargetID  int64  `json:"target_id"`
+		Group     string `json:"group"`
+		Status    string `json:"status"`
+		Note      string `json:"note"`
+		ExpiresAt string `json:"expires_at"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request")
@@ -133,15 +143,86 @@ func (s *Server) setTriage(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
-	if err := s.st.SetTriage(r.Context(), id, body.HostID, body.Status, clean(body.Note, 2000)); err != nil {
+	sc := store.TriageScope{Scope: body.Scope, HostID: body.HostID, TargetID: body.TargetID, Group: clean(body.Group, 64)}
+	if err := s.st.SetTriageRule(r.Context(), id, sc, body.Status, clean(body.Note, 2000), body.ExpiresAt); err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	scope := "all hosts"
-	if body.HostID > 0 {
-		scope = fmt.Sprintf("host #%d", body.HostID)
+	s.event(r, "info", "triage", "", "", fmt.Sprintf("%s marked %s (scope %s)", id, body.Status, scopeLabel(sc)))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// scopeLabel describes a triage scope for event messages.
+func scopeLabel(sc store.TriageScope) string {
+	sc.Scope = strings.TrimSpace(sc.Scope)
+	switch {
+	case sc.Scope == "target" || sc.TargetID > 0:
+		return fmt.Sprintf("target #%d", sc.TargetID)
+	case sc.Scope == "host" || sc.HostID > 0:
+		return fmt.Sprintf("host #%d", sc.HostID)
+	case sc.Scope == "group" || sc.Group != "":
+		return "group " + sc.Group
+	default:
+		return "all hosts"
 	}
-	s.event(r, "info", "triage", "", "", fmt.Sprintf("%s marked %s for %s", id, body.Status, scope))
+}
+
+// bulkTriage applies one triage decision to many vulnerabilities at once.
+func (s *Server) bulkTriage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		VulnIDs   []string `json:"vuln_ids"`
+		Scope     string   `json:"scope"`
+		HostID    int64    `json:"host_id"`
+		TargetID  int64    `json:"target_id"`
+		Group     string   `json:"group"`
+		Status    string   `json:"status"`
+		Note      string   `json:"note"`
+		ExpiresAt string   `json:"expires_at"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	sc := store.TriageScope{Scope: body.Scope, HostID: body.HostID, TargetID: body.TargetID, Group: clean(body.Group, 64)}
+	applied, skipped, err := s.st.BulkSetTriage(r.Context(), body.VulnIDs, sc, body.Status, clean(body.Note, 2000), body.ExpiresAt)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	s.event(r, "info", "triage", "", "",
+		fmt.Sprintf("%d vulnerabilities marked %s (scope %s)", applied, body.Status, scopeLabel(sc)))
+	writeJSON(w, http.StatusOK, map[string]any{"applied": applied, "skipped": skipped})
+}
+
+func (s *Server) listTriage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	out, err := s.st.ListTriageRules(r.Context(), store.TriageFilter{
+		Q:      strings.TrimSpace(q.Get("q")),
+		Status: q.Get("status"),
+		Scope:  q.Get("scope"),
+		// Whitelist the expired filter: anything unrecognized means "any".
+		Expired: map[string]string{"true": "true", "false": "false", "soon": "soon"}[q.Get("expired")],
+		Group:   q.Get("group"),
+		HostID:  qInt64(r, "host_id"),
+		VulnID:  q.Get("vuln_id"),
+	}, pageFrom(r))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) deleteTriage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	if err := s.st.DeleteTriageRule(r.Context(), id); err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

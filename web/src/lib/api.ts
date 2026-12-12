@@ -4,6 +4,26 @@ export type Severity = "Critical" | "High" | "Medium" | "Low" | "Negligible" | "
 export const SEVERITIES: Severity[] = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 export type TriageStatus = "open" | "acknowledged" | "ignored" | "false_positive"
 export const TRIAGE_STATUSES: TriageStatus[] = ["open", "acknowledged", "ignored", "false_positive"]
+export type TriageScopeKind = "global" | "group" | "host" | "target"
+export const TRIAGE_SCOPES: TriageScopeKind[] = ["global", "group", "host", "target"]
+
+export interface TriageRule {
+  id: number
+  vuln_id: string
+  severity: Severity
+  kev: boolean
+  scope: TriageScopeKind
+  host_id: number
+  target_id: number
+  group: string
+  scope_label: string
+  status: TriageStatus
+  note: string
+  expires_at: string
+  expired: boolean
+  created_at: string
+  updated_at: string
+}
 
 export interface Counts {
   critical: number
@@ -139,6 +159,7 @@ export interface VulnDetail {
   updated_at: string
   status: TriageStatus
   note: string
+  expires_at: string
 }
 
 export type HostStatus = "ok" | "stale" | "failing"

@@ -293,7 +293,7 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 		COALESCE(v.c,0) critical, COALESCE(v.h,0) high, COALESCE(v.m,0) medium, COALESCE(v.l,0) low,
 		COALESCE(v.n,0) negligible, COALESCE(v.u,0) unknown, COALESCE(v.t,0) total, COALESCE(v.f,0) fixable,
 		COALESCE(v.vulns,0) vulns, COALESCE(v.kev,0) kev, ` + imageScoreSQL + ` score,
-		COALESCE(u.digest, ''), COALESCE(`+driftSinceSQL+`, ''), COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, ''),
+		COALESCE(u.digest, ''), COALESCE(` + driftSinceSQL + `, ''), COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, ''),
 		COALESCE(u.newest_since, ''), COALESCE(u.checked_at, ''), COALESCE(u.error, '')` +
 		from + p.orderBy(imageSorts, "name", "g.repository, g.tag, g.digest")
 	rows, err := s.r.QueryContext(ctx, q+p.limit(), args...)

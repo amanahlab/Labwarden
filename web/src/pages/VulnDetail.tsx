@@ -6,23 +6,31 @@ import {
   Breadcrumb,
   Button,
   DataList,
-  Field,
   Grid,
   HStack,
   Heading,
-  RadioCard,
   Link as CLink,
   Skeleton,
   Stack,
   Table,
   Text,
-  Textarea,
   Wrap,
 } from "@chakra-ui/react"
 import { LuExternalLink, LuPencil } from "react-icons/lu"
-import { api, TRIAGE_STATUSES, type FindingRow, type TriageStatus, type VulnDetail } from "@/lib/api"
+import { api, type FindingRow, type TriageRule, type TriageStatus, type VulnDetail } from "@/lib/api"
 import { ago, dateTime, pct, splitList, statusLabel } from "@/lib/format"
-import { DataTable, ErrorBox, FixBadge, Header, KevBadge, Mono, Panel, Select, SeverityBadge, TriageBadge } from "@/components/common"
+import {
+  SCOPE_LABELS,
+  TRIAGE_HELP,
+  decodeScope,
+  encodeScope,
+  expiryStateFromISO,
+  expirySummary,
+  expiryToISO,
+  todayUTCDate,
+} from "@/lib/triage"
+import { DataTable, ErrorBox, FixBadge, Header, KevBadge, Mono, Panel, SeverityBadge, TriageBadge } from "@/components/common"
+import { DeleteTriageRuleButton, ExpiryBadge, ScopeBadge, TriageFields } from "@/components/triage"
 import { Sheet, SheetBody, SheetFooter } from "@/components/Sheet"
 import { useSheet } from "@/lib/useSheet"
 import { toaster } from "@/components/ui/toaster"
@@ -31,17 +39,11 @@ interface VulnResponse {
   vulnerability: VulnDetail
   affected: FindingRow[]
   affected_total: number
+  triage_rules: TriageRule[]
 }
 
 // Only http(s) values from the vulnerability data become links.
 const isWebURL = (u?: string): u is string => !!u && /^https?:\/\//i.test(u)
-
-const TRIAGE_HELP: Record<TriageStatus, string> = {
-  open: "Needs attention. Counted in all totals.",
-  acknowledged: "Known and being worked on. Still counted as active.",
-  ignored: "Accepted risk. Hidden from active totals.",
-  false_positive: "Not applicable. Hidden from active totals.",
-}
 
 function cvssLabel(score: number) {
   if (!score) return ""
@@ -188,7 +190,7 @@ export function VulnDetailPage() {
               </DataList.Item>
             </DataList.Root>
           </Panel>
-          <TriagePanel v={v} affected={q.data.affected} />
+          <TriagePanel v={v} affected={q.data.affected} rules={q.data.triage_rules ?? []} />
         </Stack>
       </Grid>
 
@@ -267,12 +269,14 @@ export function VulnDetailPage() {
 }
 
 // The current triage, read-only; changing it happens in a sheet.
-function TriagePanel({ v, affected }: { v: VulnDetail; affected: FindingRow[] }) {
+function TriagePanel({ v, affected, rules }: { v: VulnDetail; affected: FindingRow[]; rules: TriageRule[] }) {
   const sheet = useSheet("triage")
+  const overrides = rules.filter((r) => r.scope !== "global" || r.expired)
+
   return (
     <Panel
       title="Triage"
-      subtitle="Applies to every host, unless a host has its own"
+      subtitle="Applies to every host, unless a group, host or target overrides it"
       actions={
         <Button size="sm" variant="outline" flexShrink={0} onClick={sheet.show}>
           <LuPencil /> Triage
@@ -282,47 +286,143 @@ function TriagePanel({ v, affected }: { v: VulnDetail; affected: FindingRow[] })
       <Stack gap="2">
         <HStack gap="2" wrap="wrap">
           <TriageBadge status={v.status} />
-          <Text textStyle="sm" color="fg.muted">
-            {TRIAGE_HELP[v.status]}
-          </Text>
+          {v.expires_at && (
+            <Text textStyle="xs" color="fg.muted">
+              until {dateTime(v.expires_at)}
+            </Text>
+          )}
         </HStack>
+        <Text textStyle="sm" color="fg.muted">
+          {TRIAGE_HELP[v.status]}
+        </Text>
         {v.note && (
           <Text textStyle="sm" whiteSpace="pre-wrap">
             {v.note}
           </Text>
         )}
+        {overrides.length > 0 && (
+          <Stack gap="2.5" pt="3" mt="1" borderTopWidth="1px">
+            <Text textStyle="xs" fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider">
+              Overrides &amp; rules
+            </Text>
+            {overrides.map((rule) => (
+              <HStack key={rule.id} justify="space-between" align="start" gap="2">
+                <Stack gap="1" minW="0">
+                  <HStack gap="1.5" wrap="wrap">
+                    <ScopeBadge scope={rule.scope} label={rule.scope_label} />
+                    <TriageBadge status={rule.status} />
+                    {rule.expires_at && <ExpiryBadge expiresAt={rule.expires_at} expired={rule.expired} />}
+                  </HStack>
+                  {rule.note && (
+                    <Text textStyle="xs" color="fg.muted" whiteSpace="pre-wrap">
+                      {rule.note}
+                    </Text>
+                  )}
+                </Stack>
+                <DeleteTriageRuleButton rule={rule} />
+              </HStack>
+            ))}
+          </Stack>
+        )}
       </Stack>
-      <Sheet open={sheet.open} onClose={sheet.hide} title={`Triage ${v.id}`} description="Decide for every host at once, or override the decision for a single host.">
-        <TriageForm v={v} affected={affected} onDone={sheet.hide} />
+      <Sheet
+        open={sheet.open}
+        onClose={sheet.hide}
+        title={`Triage ${v.id}`}
+        description="Decide for every host at once, or override for a group, host or target."
+      >
+        {sheet.open && <TriageForm v={v} affected={affected} rules={rules} onDone={sheet.hide} />}
       </Sheet>
     </Panel>
   )
 }
 
-function TriageForm({ v, affected, onDone }: { v: VulnDetail; affected: FindingRow[]; onDone: () => void }) {
+function TriageForm({ v, affected, rules, onDone }: { v: VulnDetail; affected: FindingRow[]; rules: TriageRule[]; onDone: () => void }) {
   const qc = useQueryClient()
-  const [scope, setScope] = useState("0")
-  const [status, setStatus] = useState<TriageStatus>(v.status)
-  const [note, setNote] = useState(v.note)
-  const hosts = useMemo(() => {
-    const m = new Map<number, string>()
-    affected.forEach((f) => m.set(f.host_id, f.host_name))
-    return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]))
-  }, [affected])
+  const rulesByScope = useMemo(() => {
+    const m = new Map<string, TriageRule>()
+    for (const r of rules) m.set(encodeScope(r), r)
+    return m
+  }, [rules])
+
+  const initialRule = rulesByScope.get("global")
+  const initialExpiry = expiryStateFromISO(initialRule?.expires_at ?? v.expires_at)
+
+  const [scope, setScope] = useState("global")
+  const [status, setStatus] = useState<TriageStatus>(initialRule?.status ?? v.status)
+  const [note, setNote] = useState(initialRule?.note ?? v.note)
+  const [expiryPreset, setExpiryPreset] = useState(initialExpiry.preset)
+  const [customExpiry, setCustomExpiry] = useState(initialExpiry.customDate)
+
+  const scopeOptions = useMemo<[string, string][]>(() => {
+    const opts = new Map<string, string>([["global", "All hosts"]])
+    const groups = [...new Set(affected.map((f) => f.group).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+    for (const g of groups) opts.set(`group:${g}`, `Group: ${g}`)
+
+    const hosts = new Map<number, string>()
+    const targets = new Map<number, string>()
+    for (const f of affected) {
+      hosts.set(f.host_id, f.host_name)
+      targets.set(f.target_id, `${f.host_name} / ${f.target_name}`)
+    }
+    for (const [id, name] of [...hosts.entries()].sort((a, b) => a[1].localeCompare(b[1]))) {
+      opts.set(`host:${id}`, `Host: ${name}`)
+    }
+    for (const [id, name] of [...targets.entries()].sort((a, b) => a[1].localeCompare(b[1]))) {
+      opts.set(`target:${id}`, `Target: ${name}`)
+    }
+    for (const r of rules) {
+      const key = encodeScope(r)
+      if (!opts.has(key)) opts.set(key, `${SCOPE_LABELS[r.scope]}: ${r.scope_label}`)
+    }
+    return [...opts.entries()]
+  }, [affected, rules])
 
   const changeScope = (next: string) => {
     setScope(next)
-    if (next === "0") {
+    const existing = rulesByScope.get(next)
+    if (existing) {
+      setStatus(existing.status)
+      setNote(existing.note)
+      const exp = expiryStateFromISO(existing.expires_at)
+      setExpiryPreset(exp.preset)
+      setCustomExpiry(exp.customDate)
+      return
+    }
+    if (next === "global") {
       setStatus(v.status)
       setNote(v.note)
-    } else {
-      setStatus(affected.find((f) => String(f.host_id) === next)?.status ?? "open")
-      setNote("")
+      const exp = expiryStateFromISO(v.expires_at)
+      setExpiryPreset(exp.preset)
+      setCustomExpiry(exp.customDate)
+      return
     }
+    const decoded = decodeScope(next)
+    const fallbackStatus =
+      decoded.scope === "target"
+        ? affected.find((f) => f.target_id === decoded.target_id)?.status
+        : decoded.scope === "host"
+          ? affected.find((f) => f.host_id === decoded.host_id)?.status
+          : decoded.scope === "group"
+            ? affected.find((f) => f.group === decoded.group)?.status
+            : undefined
+    setStatus(fallbackStatus ?? "open")
+    setNote("")
+    setExpiryPreset("")
+    setCustomExpiry("")
   }
 
+  const expiresAt = expiryToISO(expiryPreset, customExpiry)
+  const invalidCustomExpiry = expiryPreset === "custom" && (!expiresAt || customExpiry < todayUTCDate())
+
   const save = useMutation({
-    mutationFn: () => api.put(`/vulnerabilities/${encodeURIComponent(v.id)}/triage`, { host_id: Number(scope), status, note }),
+    mutationFn: () =>
+      api.put(`/vulnerabilities/${encodeURIComponent(v.id)}/triage`, {
+        ...decodeScope(scope),
+        status,
+        note,
+        expires_at: expiresAt,
+      }),
     onSuccess: () => {
       toaster.create({ type: "success", title: `${v.id} marked ${statusLabel(status).toLowerCase()}` })
       qc.invalidateQueries()
@@ -330,56 +430,39 @@ function TriageForm({ v, affected, onDone }: { v: VulnDetail; affected: FindingR
     },
     onError: (e) => toaster.create({ type: "error", title: "Could not save triage", description: (e as Error).message }),
   })
-  const scopeLabel = scope === "0" ? "All hosts" : (hosts.find(([id]) => String(id) === scope)?.[1] ?? "One host")
+
+  const scopeLabel = scopeOptions.find(([k]) => k === scope)?.[1] ?? "All hosts"
+  const expText = expirySummary(expiryPreset, customExpiry)
 
   return (
     <>
       <SheetBody>
-        <Stack gap="5">
-          <Field.Root>
-            <Field.Label>Scope</Field.Label>
-            <Select
-              label="Scope"
-              w="full"
-              value={scope}
-              onChange={changeScope}
-              options={[["0", "All hosts"], ...hosts.map(([id, name]) => [String(id), `Only ${name}`] as [string, string])]}
-            />
-          </Field.Root>
-          <RadioCard.Root value={status} onValueChange={(e) => e.value && setStatus(e.value as TriageStatus)} variant="outline" size="sm">
-            <RadioCard.Label>Status</RadioCard.Label>
-            <Stack gap="2">
-              {TRIAGE_STATUSES.map((s) => (
-                <RadioCard.Item key={s} value={s} _checked={{ bg: "bg.muted" }}>
-                  <RadioCard.ItemHiddenInput />
-                  <RadioCard.ItemControl>
-                    <RadioCard.ItemContent>
-                      <RadioCard.ItemText>{statusLabel(s)}</RadioCard.ItemText>
-                      <RadioCard.ItemDescription>{TRIAGE_HELP[s]}</RadioCard.ItemDescription>
-                    </RadioCard.ItemContent>
-                    <RadioCard.ItemIndicator />
-                  </RadioCard.ItemControl>
-                </RadioCard.Item>
-              ))}
-            </Stack>
-          </RadioCard.Root>
-          <Field.Root>
-            <Field.Label>Note</Field.Label>
-            <Textarea rows={5} value={note} onChange={(e) => setNote(e.currentTarget.value)} placeholder="Why, ticket link, mitigation…" maxLength={2000} />
-          </Field.Root>
-        </Stack>
+        <TriageFields
+          scope={scope}
+          onScopeChange={changeScope}
+          scopeOptions={scopeOptions}
+          status={status}
+          onStatusChange={setStatus}
+          expiryPreset={expiryPreset}
+          onExpiryPresetChange={setExpiryPreset}
+          customExpiry={customExpiry}
+          onCustomExpiryChange={setCustomExpiry}
+          note={note}
+          onNoteChange={setNote}
+        />
       </SheetBody>
       <SheetFooter
         summary={
           <Text truncate>
             {scopeLabel} · {statusLabel(status)}
+            {expText ? ` · ${expText}` : ""}
           </Text>
         }
       >
         <Button size="sm" variant="outline" onClick={onDone}>
           Cancel
         </Button>
-        <Button size="sm" onClick={() => save.mutate()} loading={save.isPending}>
+        <Button size="sm" onClick={() => save.mutate()} loading={save.isPending} disabled={invalidCustomExpiry}>
           Save triage
         </Button>
       </SheetFooter>
