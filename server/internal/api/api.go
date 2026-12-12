@@ -57,8 +57,8 @@ type Server struct {
 	agentLimiter *loginLimiter
 	agentEvents  *eventGate
 	cookieWarn   *eventGate // see warnSecureCookieOverHTTP
-	pwFP         string   // see passwordFingerprint
-	public       *url.URL // cfg.PublicURL, nil when unset or unusable
+	pwFP         string     // see passwordFingerprint
+	public       *url.URL   // cfg.PublicURL, nil when unset or unusable
 	// hopWarned maps a trusted proxy (netip.Addr) to when it was last
 	// warned about for a malformed X-Forwarded-For hop (time.Time).
 	hopWarned sync.Map
@@ -72,7 +72,7 @@ func New(cfg Config, st *store.Store, sc *scanner.Scanner, q *jobs.Queue, nt *no
 		limiter: newLoginLimiter(), budget: newFailBudget(loginBudget, loginBudgetWindow),
 		agentLimiter: newLoginLimiter(), agentEvents: newEventGate(rejectedAgentEvery),
 		cookieWarn: newEventGate(insecureCookieWarnEvery),
-		pwFP: passwordFingerprint(cfg.SessionKey, cfg.AdminPassword)}
+		pwFP:       passwordFingerprint(cfg.SessionKey, cfg.AdminPassword)}
 	if u, err := url.Parse(strings.TrimSpace(cfg.PublicURL)); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		s.public = u
 	} else if cfg.PublicURL != "" {
@@ -114,6 +114,9 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/vulnerabilities/export.csv", s.exportVulns)
 			r.Get("/vulnerabilities/{id}", s.getVuln)
 			r.Put("/vulnerabilities/{id}/triage", s.setTriage)
+			r.Get("/triage", s.listTriage)
+			r.Post("/triage", s.bulkTriage)
+			r.Delete("/triage/{id}", s.deleteTriage)
 			r.Get("/findings", s.listFindings)
 			r.Get("/findings/by-host", s.listVulnHosts)
 			r.Get("/findings/by-location", s.listVulnLocations)

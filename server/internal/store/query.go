@@ -306,79 +306,28 @@ type VulnDetail struct {
 	UpdatedAt   string  `json:"updated_at"`
 	Status      string  `json:"status"`
 	Note        string  `json:"note"`
+	ExpiresAt   string  `json:"expires_at"` // active global rule's expiry; "" when none
 }
 
 var ErrNotFound = sql.ErrNoRows
 
 func (s *Store) GetVuln(ctx context.Context, id string) (*VulnDetail, error) {
 	var d VulnDetail
+	var exp sql.NullString
 	err := s.r.QueryRowContext(ctx, `SELECT v.id, v.severity, v.description, v.data_source, v.namespace, v.urls, v.cvss_score, v.cvss_vector,
 		v.epss, v.epss_pct, v.kev, v.cwes, v.aliases, v.risk, v.first_seen, v.updated_at,
-		COALESCE(t.status,'open'), COALESCE(t.note,'')
+		COALESCE(t.status,'open'), COALESCE(t.note,''), t.expires_at
 		FROM vulns v LEFT JOIN triage_rules t
 		  ON t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp=''
 		 AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 		WHERE v.id=?`, id).Scan(
 		&d.ID, &d.Severity, &d.Description, &d.DataSource, &d.Namespace, &d.URLs, &d.CVSS, &d.CVSSVector,
-		&d.EPSS, &d.EPSSPct, &d.KEV, &d.CWEs, &d.Aliases, &d.Risk, &d.FirstSeen, &d.UpdatedAt, &d.Status, &d.Note)
+		&d.EPSS, &d.EPSSPct, &d.KEV, &d.CWEs, &d.Aliases, &d.Risk, &d.FirstSeen, &d.UpdatedAt, &d.Status, &d.Note, &exp)
 	if err != nil {
 		return nil, err
 	}
+	d.ExpiresAt = exp.String
 	return &d, nil
 }
 
 var TriageStatuses = map[string]bool{"open": true, "acknowledged": true, "ignored": true, "false_positive": true}
-
-// SetTriage records a triage decision. hostID 0 applies to every host.
-// Setting "open" for a host-specific entry removes the override.
-func (s *Store) SetTriage(ctx context.Context, vulnID string, hostID int64, status, note string) error {
-	if !TriageStatuses[status] {
-		return fmt.Errorf("%w: unknown status %q", ErrInvalid, status)
-	}
-	scope := "global"
-	if hostID != 0 {
-		scope = "host"
-	}
-	var err error
-	if status == "open" && note == "" {
-		_, err = s.w.ExecContext(ctx, `DELETE FROM triage_rules WHERE vuln_id=? AND scope=? AND target_id=0 AND host_id=? AND grp=''`,
-			vulnID, scope, hostID)
-	} else {
-		ts := now()
-		_, err = s.w.ExecContext(ctx, `INSERT INTO triage_rules(vuln_id, scope, target_id, host_id, grp, status, note, created_at, updated_at)
-			VALUES (?,?,0,?,'',?,?,?,?)
-			ON CONFLICT(vuln_id, scope, target_id, host_id, grp) DO UPDATE SET
-				status=excluded.status, note=excluded.note, expires_at=NULL, updated_at=excluded.updated_at`,
-			vulnID, scope, hostID, status, note, ts, ts)
-	}
-	if err != nil {
-		return err
-	}
-	return s.RefreshDaily(ctx)
-}
-
-// SuppressedVulns returns the vulnerabilities triaged as ignored or false
-// positive for a host. Higher-precedence scopes (host > group > global) win.
-func (s *Store) SuppressedVulns(ctx context.Context, hostID int64) (map[string]bool, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT vuln_id, status FROM triage_rules
-		WHERE (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-		  AND (
-		    (scope='global' AND target_id=0 AND host_id=0 AND grp='')
-		    OR (scope='group' AND target_id=0 AND host_id=0 AND grp=(SELECT grp FROM hosts WHERE id=?))
-		    OR (scope='host' AND target_id=0 AND host_id=? AND grp='')
-		  )
-		ORDER BY CASE scope WHEN 'global' THEN 1 WHEN 'group' THEN 2 ELSE 3 END`, hostID, hostID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]bool{}
-	for rows.Next() {
-		var id, status string
-		if err := rows.Scan(&id, &status); err != nil {
-			return nil, err
-		}
-		out[id] = status == "ignored" || status == "false_positive" // higher-precedence scopes come last and win
-	}
-	return out, rows.Err()
-}

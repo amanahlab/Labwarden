@@ -129,7 +129,7 @@ func (n *Notifier) Alerting(found []store.NewFinding, suppressed map[string]bool
 }
 
 func (n *Notifier) build(ctx context.Context, host string, res *store.IngestResult) (Message, bool) {
-	suppressed, err := n.st.SuppressedVulns(ctx, res.HostID)
+	suppressed, err := n.st.SuppressedVulnsForTarget(ctx, res.HostID, res.TargetID)
 	if err != nil {
 		n.log.Warn("notification: read triage", "err", err)
 	}

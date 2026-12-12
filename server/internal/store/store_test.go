@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -681,6 +682,403 @@ func TestScanDiff(t *testing.T) {
 
 	if _, err := s.ScanDiff(ctx, 99999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown scan: err = %v", err)
+	}
+}
+
+func TestSetTriageRuleScopes(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	dir := fixture(t, "app-dir.json")
+
+	r1, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Group: "prod", Target: "/"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1Opt, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Group: "prod", Target: "/opt"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.IngestReport(ctx, IngestMeta{Host: "vm-2", Kind: "vm", Group: "prod", Target: "/"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3, err := s.IngestReport(ctx, IngestMeta{Host: "vm-3", Kind: "vm", Group: "dev", Target: "/"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl, err := s.ListFindings(ctx, FindingFilter{TargetID: r1.TargetID}, Page{Size: 1})
+	if err != nil || len(fl.Items) == 0 {
+		t.Fatalf("findings: %v %+v", err, fl)
+	}
+	vid := fl.Items[0].VulnID
+	statusFor := func(targetID int64) string {
+		t.Helper()
+		var st string
+		if err := s.r.QueryRowContext(ctx, `SELECT status FROM current_findings WHERE target_id=? AND vuln_id=? LIMIT 1`, targetID, vid).Scan(&st); err != nil {
+			t.Fatalf("statusFor(%d): %v", targetID, err)
+		}
+		return st
+	}
+
+	// Global ignore suppresses everywhere.
+	if err := s.SetTriageRule(ctx, vid, TriageScope{}, "ignored", "fp scanner", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []int64{r1.TargetID, r1Opt.TargetID, r2.TargetID, r3.TargetID} {
+		if got := statusFor(target); got != "ignored" {
+			t.Fatalf("global ignore: target %d = %q", target, got)
+		}
+	}
+	sup, err := s.SuppressedVulnsForTarget(ctx, r1.HostID, r1.TargetID)
+	if err != nil || !sup[vid] {
+		t.Fatalf("SuppressedVulnsForTarget global = %v, %v", sup, err)
+	}
+
+	// Reopening on one host keeps an explicit "open" override (broader
+	// non-open rule exists), and the host's findings go back to open.
+	if err := s.SetTriageRule(ctx, vid, TriageScope{HostID: r1.HostID}, "open", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if statusFor(r1.TargetID) != "open" || statusFor(r1Opt.TargetID) != "open" {
+		t.Fatalf("host open override not applied: r1=%q opt=%q", statusFor(r1.TargetID), statusFor(r1Opt.TargetID))
+	}
+	if statusFor(r2.TargetID) != "ignored" || statusFor(r3.TargetID) != "ignored" {
+		t.Fatalf("host open leaked to other hosts: vm2=%q vm3=%q", statusFor(r2.TargetID), statusFor(r3.TargetID))
+	}
+	if sup, err := s.SuppressedVulnsForTarget(ctx, r1.HostID, r1.TargetID); err != nil || sup[vid] {
+		t.Fatalf("host open override still suppressed: %v %v", sup, err)
+	}
+	var openOverrides int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules WHERE vuln_id=? AND scope='host' AND host_id=? AND status='open'`,
+		vid, r1.HostID).Scan(&openOverrides); err != nil || openOverrides != 1 {
+		t.Fatalf("expected explicit host open override, count=%d err=%v", openOverrides, err)
+	}
+
+	// Target scope is narrower still: suppress only r1's "/" target.
+	if err := s.SetTriageRule(ctx, vid, TriageScope{TargetID: r1.TargetID}, "false_positive", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if statusFor(r1.TargetID) != "false_positive" || statusFor(r1Opt.TargetID) != "open" {
+		t.Fatalf("target rule mismatch: r1=%q opt=%q", statusFor(r1.TargetID), statusFor(r1Opt.TargetID))
+	}
+	if sup, err := s.SuppressedVulnsForTarget(ctx, r1.HostID, r1.TargetID); err != nil || !sup[vid] {
+		t.Fatalf("target fp not suppressed: %v %v", sup, err)
+	}
+	if sup, err := s.SuppressedVulnsForTarget(ctx, r1.HostID, r1Opt.TargetID); err != nil || sup[vid] {
+		t.Fatalf("target fp leaked to sibling target: %v %v", sup, err)
+	}
+
+	// Group scope on prod overrides global for prod hosts only.
+	if err := s.SetTriageRule(ctx, vid, TriageScope{Group: "prod"}, "acknowledged", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if statusFor(r2.TargetID) != "acknowledged" || statusFor(r3.TargetID) != "ignored" {
+		t.Fatalf("group rule mismatch: vm2=%q vm3=%q", statusFor(r2.TargetID), statusFor(r3.TargetID))
+	}
+
+	// A narrower "open" with no broader non-open rule deletes the row:
+	// clear all rules, then reopen the host — no row may remain.
+	if err := s.SetTriageRule(ctx, vid, TriageScope{}, "open", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTriageRule(ctx, vid, TriageScope{Group: "prod"}, "open", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTriageRule(ctx, vid, TriageScope{TargetID: r1.TargetID}, "open", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTriageRule(ctx, vid, TriageScope{HostID: r1.HostID}, "open", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules WHERE vuln_id=?`, vid).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("reopening with no broader rule left %d rows (err %v)", left, err)
+	}
+	if statusFor(r1.TargetID) != "open" || statusFor(r2.TargetID) != "open" {
+		t.Fatalf("cleared rules: r1=%q r2=%q", statusFor(r1.TargetID), statusFor(r2.TargetID))
+	}
+}
+
+func TestSetTriageRuleValidation(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Group: "lab", Target: "/"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	for name, tc := range map[string]struct {
+		sc      TriageScope
+		status  string
+		expires string
+	}{
+		"bad status":       {TriageScope{}, "bogus", ""},
+		"bad scope":        {TriageScope{Scope: "planet"}, "ignored", ""},
+		"missing host":     {TriageScope{HostID: 9999}, "ignored", ""},
+		"missing target":   {TriageScope{TargetID: 9999}, "ignored", ""},
+		"missing group":    {TriageScope{Group: "nope"}, "ignored", ""},
+		"host id zero":     {TriageScope{Scope: "host"}, "ignored", ""},
+		"target id zero":   {TriageScope{Scope: "target"}, "ignored", ""},
+		"empty group":      {TriageScope{Scope: "group"}, "ignored", ""},
+		"past expiry":      {TriageScope{}, "ignored", past},
+		"malformed expiry": {TriageScope{}, "ignored", "next week"},
+		"valid host":       {TriageScope{HostID: res.HostID}, "acknowledged", ""},
+		"valid target":     {TriageScope{TargetID: res.TargetID}, "acknowledged", future},
+		"valid group":      {TriageScope{Group: "lab"}, "acknowledged", ""},
+		"valid global exp": {TriageScope{}, "acknowledged", future},
+	} {
+		err := s.SetTriageRule(ctx, "CVE-X", tc.sc, tc.status, "", tc.expires)
+		wantErr := !strings.HasPrefix(name, "valid")
+		if wantErr && !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+		if !wantErr && err != nil {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestExpiredTriageRuleReopens(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Target: "/"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl, err := s.ListFindings(ctx, FindingFilter{TargetID: res.TargetID}, Page{Size: 1})
+	if err != nil || len(fl.Items) == 0 {
+		t.Fatal("no findings")
+	}
+	vid := fl.Items[0].VulnID
+
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	if err := s.SetTriageRule(ctx, vid, TriageScope{}, "ignored", "temporary", future); err != nil {
+		t.Fatal(err)
+	}
+	vd, err := s.GetVuln(ctx, vid)
+	if err != nil || vd.Status != "ignored" || vd.ExpiresAt == "" {
+		t.Fatalf("GetVuln before expiry: %+v %v", vd, err)
+	}
+	if sup, _ := s.SuppressedVulnsForTarget(ctx, res.HostID, res.TargetID); !sup[vid] {
+		t.Fatal("vuln not suppressed before expiry")
+	}
+
+	// Push the rule into the past: it must stop applying everywhere.
+	if _, err := s.w.ExecContext(ctx, `UPDATE triage_rules SET expires_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 hour') WHERE vuln_id=?`, vid); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := s.r.QueryRowContext(ctx, `SELECT status FROM current_findings WHERE vuln_id=?`, vid).Scan(&status); err != nil || status != "open" {
+		t.Fatalf("expired rule: current_findings status %q (err %v)", status, err)
+	}
+	vd, err = s.GetVuln(ctx, vid)
+	if err != nil || vd.Status != "open" || vd.ExpiresAt != "" {
+		t.Fatalf("expired rule: GetVuln %+v (err %v)", vd, err)
+	}
+	if sup, _ := s.SuppressedVulnsForTarget(ctx, res.HostID, res.TargetID); sup[vid] {
+		t.Fatal("expired rule still suppresses")
+	}
+	if err := s.RefreshDaily(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tr, err := s.Trends(ctx, 30); err != nil || len(tr) != 1 {
+		t.Fatalf("trends after expiry: %v %v", tr, err)
+	}
+
+	// ListTriageRules still shows the rule, flagged expired.
+	rules, err := s.ListTriageRules(ctx, TriageFilter{Expired: "true"}, Page{})
+	if err != nil || rules.Total != 1 || !rules.Items[0].Expired {
+		t.Fatalf("expired filter: %+v %v", rules, err)
+	}
+	rules, err = s.ListTriageRules(ctx, TriageFilter{Expired: "false"}, Page{})
+	if err != nil || rules.Total != 0 {
+		t.Fatalf("expired=false: total %d", rules.Total)
+	}
+	rules, err = s.ListTriageRules(ctx, TriageFilter{Expired: "soon"}, Page{})
+	if err != nil || rules.Total != 0 {
+		t.Fatalf("expired=soon excludes lapsed rules: total %d", rules.Total)
+	}
+
+	// Expiring soon: an active rule inside the 7-day window shows up.
+	soon := time.Now().UTC().Add(3 * 24 * time.Hour).Format(time.RFC3339)
+	if err := s.SetTriageRule(ctx, vid, TriageScope{Group: "default"}, "acknowledged", "", soon); err != nil {
+		t.Fatal(err)
+	}
+	rules, err = s.ListTriageRules(ctx, TriageFilter{Expired: "soon"}, Page{})
+	if err != nil || rules.Total != 1 || rules.Items[0].Expired || rules.Items[0].Scope != "group" {
+		t.Fatalf("expired=soon: %+v %v", rules, err)
+	}
+}
+
+func TestBulkSetTriage(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Target: "/"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl, err := s.ListFindings(ctx, FindingFilter{TargetID: res.TargetID}, Page{Size: 3})
+	if err != nil || len(fl.Items) < 2 {
+		t.Fatalf("need 2+ findings: %+v", fl)
+	}
+	v1, v2 := fl.Items[0].VulnID, fl.Items[1].VulnID
+	if v1 == v2 {
+		v2 = fl.Items[2].VulnID
+	}
+
+	// Dedup: v1 twice counts once; the missing vuln is skipped.
+	applied, skipped, err := s.BulkSetTriage(ctx, []string{v1, v1, v2, "CVE-NOT-HERE"}, TriageScope{}, "ignored", "bulk", "")
+	if err != nil || applied != 2 || len(skipped) != 1 || skipped[0] != "CVE-NOT-HERE" {
+		t.Fatalf("bulk: applied=%d skipped=%v err=%v", applied, skipped, err)
+	}
+	sup, _ := s.SuppressedVulnsForTarget(ctx, res.HostID, res.TargetID)
+	if !sup[v1] || !sup[v2] {
+		t.Fatalf("bulk ignore not applied: %v", sup)
+	}
+
+	if _, _, err := s.BulkSetTriage(ctx, nil, TriageScope{}, "ignored", "", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty list: %v", err)
+	}
+	tooMany := make([]string, 201)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("CVE-%d", i)
+	}
+	if _, _, err := s.BulkSetTriage(ctx, tooMany, TriageScope{}, "ignored", "", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("201 ids: %v", err)
+	}
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	for name, tc := range map[string]struct {
+		sc      TriageScope
+		expires string
+	}{
+		"bad host":   {TriageScope{HostID: 4242}, ""},
+		"bad target": {TriageScope{TargetID: 4242}, ""},
+		"bad group":  {TriageScope{Group: "ghost"}, ""},
+		"past exp":   {TriageScope{}, past},
+	} {
+		if _, _, err := s.BulkSetTriage(ctx, []string{v1}, tc.sc, "ignored", "", tc.expires); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	// A skipped vuln must not block the rest, and nothing is half-written.
+	applied, skipped, err = s.BulkSetTriage(ctx, []string{"CVE-GONE", v1}, TriageScope{HostID: res.HostID}, "acknowledged", "", "")
+	if err != nil || applied != 1 || len(skipped) != 1 {
+		t.Fatalf("partial bulk: applied=%d skipped=%v err=%v", applied, skipped, err)
+	}
+	rules, err := s.VulnTriageRules(ctx, v1)
+	if err != nil || len(rules) != 2 {
+		t.Fatalf("VulnTriageRules: %+v %v", rules, err)
+	}
+	if rules[0].Scope != "global" || rules[1].Scope != "host" {
+		t.Fatalf("rule order: %+v", rules)
+	}
+}
+
+func TestListAndDeleteTriageRules(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Group: "lab", Target: "/"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl, err := s.ListFindings(ctx, FindingFilter{TargetID: res.TargetID}, Page{Size: 2})
+	if err != nil || len(fl.Items) == 0 {
+		t.Fatal("no findings")
+	}
+	vid := fl.Items[0].VulnID
+
+	if err := s.SetTriageRule(ctx, vid, TriageScope{}, "ignored", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTriageRule(ctx, vid, TriageScope{HostID: res.HostID}, "acknowledged", "note", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTriageRule(ctx, vid, TriageScope{TargetID: res.TargetID}, "open", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTriageRule(ctx, vid, TriageScope{Group: "lab"}, "false_positive", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := s.ListTriageRules(ctx, TriageFilter{}, Page{Sort: "scope", Order: "asc"})
+	if err != nil || all.Total != 4 {
+		t.Fatalf("all rules: %v %+v", err, all)
+	}
+	labels := map[string]string{}
+	for _, r := range all.Items {
+		labels[r.Scope] = r.ScopeLabel
+		if r.VulnID != vid || r.Severity == "" || r.CreatedAt == "" || r.UpdatedAt == "" {
+			t.Fatalf("rule fields: %+v", r)
+		}
+	}
+	if labels["global"] != "All hosts" || labels["group"] != "Group: lab" ||
+		labels["host"] != "vm-1" || !strings.HasPrefix(labels["target"], "/ (") {
+		t.Fatalf("scope labels: %v", labels)
+	}
+	for name, tc := range map[string]struct {
+		f    TriageFilter
+		want int
+	}{
+		"scope=host":   {TriageFilter{Scope: "host"}, 1},
+		"scope=bogus":  {TriageFilter{Scope: "bogus"}, 0},
+		"status=open":  {TriageFilter{Status: "open"}, 1},
+		"status=all":   {TriageFilter{Status: "all"}, 4},
+		"group":        {TriageFilter{Group: "lab"}, 1},
+		"host_id":      {TriageFilter{HostID: res.HostID}, 1},
+		"vuln+status":  {TriageFilter{VulnID: vid, Status: "ignored"}, 1},
+		"q":            {TriageFilter{Q: vid}, 4},
+		"q miss":       {TriageFilter{Q: "CVE-XXXX-0000"}, 0},
+		"expired=true": {TriageFilter{Expired: "true"}, 0},
+	} {
+		got, err := s.ListTriageRules(ctx, tc.f, Page{Sort: "id; DROP TABLE triage_rules"})
+		if err != nil || got.Total != tc.want {
+			t.Errorf("%s: total %d, want %d (err %v)", name, got.Total, tc.want, err)
+		}
+	}
+
+	// Delete by id; a second delete is ErrNotFound.
+	if err := s.DeleteTriageRule(ctx, all.Items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTriageRule(ctx, all.Items[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete: %v, want ErrNotFound", err)
+	}
+	rest, _ := s.ListTriageRules(ctx, TriageFilter{}, Page{})
+	if rest.Total != 3 {
+		t.Fatalf("after delete: total %d", rest.Total)
+	}
+}
+
+func TestPruneExpiredTriage(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	fl, _ := s.ListFindings(ctx, FindingFilter{}, Page{Size: 2})
+	v1, v2 := fl.Items[0].VulnID, fl.Items[1].VulnID
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	for _, vid := range []string{v1, v2} {
+		if err := s.SetTriageRule(ctx, vid, TriageScope{}, "ignored", "", future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// v1 expired 40 days ago (older than the 30-day prune), v2 is active.
+	if _, err := s.w.ExecContext(ctx, `UPDATE triage_rules SET expires_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-40 days') WHERE vuln_id=?`, v1); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.PruneExpiredTriage(ctx, 30)
+	if err != nil || n != 1 {
+		t.Fatalf("prune = %d, want 1 (err %v)", n, err)
+	}
+	var left int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules`).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("rules left = %d, want 1", left)
+	}
+	// Active rules are never pruned; a rule that expired yesterday stays.
+	if n, err := s.PruneExpiredTriage(ctx, 30); err != nil || n != 0 {
+		t.Fatalf("second prune = %d, want 0", n)
 	}
 }
 
