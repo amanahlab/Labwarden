@@ -97,7 +97,7 @@ A host that misses more than 2.5× its reported interval is marked **stale**. A 
 
 With an admin session or a read-only API token, use `GET /api/v1/packages` to search by `q` (package name, version, package URL, host or target). Filter by `name`, `version`, `pkg_type`, `host_id`, `target_id`, `group` or `vulnerable=true`. For example, `GET /api/v1/packages?name=openssl&pkg_type=deb` lists installed versions of the Debian package. `GET /api/v1/packages/ecosystems` lists the available `pkg_type` values.
 
-New agent and central SBOMs are indexed separately from scans. On startup and every five minutes, the server queues up to 25 pending targets, so existing SBOMs need no new scan. The response's `index_status` counts indexed, pending and failed live targets. An invalid SBOM or one with more than 50,000 artifacts fails indexing without failing the scan.
+New agent and central SBOMs are indexed separately from scans, recording the first representative location reported for each Syft artifact. On startup and every five minutes, the server queues up to 25 pending targets, so existing SBOMs need no new scan. The response's `index_status` counts indexed, pending and failed live targets. An invalid SBOM or one with more than 50,000 artifacts fails indexing without failing the scan.
 
 ## Installing agents
 

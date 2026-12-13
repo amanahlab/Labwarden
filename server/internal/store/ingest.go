@@ -47,7 +47,8 @@ type IngestResult struct {
 	Findings   int    `json:"findings"`
 	New        int    `json:"new"`
 	Fixed      int    `json:"fixed"`
-	Superseded bool   `json:"-"`
+	Superseded        bool `json:"-"`
+	NeedsPackageIndex bool `json:"-"`
 	// NewFindings lists findings absent from the previous scan of the target
 	// (every finding on a first scan). Used for notifications.
 	NewFindings []NewFinding `json:"-"`
@@ -278,10 +279,12 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		targetID, targetID); err != nil {
 		return nil, err
 	}
+	var needsPackageIndex bool
 	if !m.Rematch && m.SBOMSHA != "" {
 		sm := m
 		sm.Target = targetName
-		if err := upsertTargetSBOMTx(ctx, tx, targetID, m.SBOMSHA, m.SBOMSize, sm, ts); err != nil {
+		needsPackageIndex, err = upsertTargetSBOMTx(ctx, tx, targetID, m.SBOMSHA, m.SBOMSize, sm, ts)
+		if err != nil {
 			return nil, fmt.Errorf("record target sbom: %w", err)
 		}
 	}
@@ -292,7 +295,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		return nil, err
 	}
 	res := &IngestResult{HostID: hostID, TargetID: targetID, ScanID: scanID, Target: targetName,
-		Findings: len(findings), New: newCount, Fixed: fixedCount, NewFindings: fresh}
+		Findings: len(findings), New: newCount, Fixed: fixedCount, NeedsPackageIndex: needsPackageIndex, NewFindings: fresh}
 	if s.onIngest != nil {
 		s.onIngest(m, res)
 	}

@@ -46,3 +46,12 @@ func TestParseRejectsInvalidSBOM(t *testing.T) {
 		}
 	}
 }
+
+func TestParseKeepsFirstRepresentativeLocation(t *testing.T) {
+	const doc = `{"artifacts":[{"name":"openssl","version":"3.0","type":"deb","locations":[{"path":"/usr/lib/ssl"},{"path":"/etc/ssl"}]}]}`
+	got, err := Parse(strings.NewReader(doc))
+	want := []Package{{"openssl", "3.0", "deb", "", "/usr/lib/ssl"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Parse = %+v, %v; want %+v", got, err, want)
+	}
+}

@@ -107,7 +107,7 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 		res, err = s.st.IngestReport(ctx, meta, rep)
 	}
 	if err == nil {
-		if s.onSBOMStored != nil {
+		if res.NeedsPackageIndex && s.onSBOMStored != nil {
 			s.onSBOMStored(ctx, res.TargetID, sha)
 		}
 		_ = s.st.MarkCentralRun(ctx, id, "ok")

@@ -30,9 +30,10 @@ func findingFilter(r *http.Request) store.FindingFilter {
 		VulnID:   q.Get("vuln_id"),
 		Location: q.Get("location"),
 		Group:    q.Get("group"),
-		PkgType:  q.Get("pkg_type"),
-		PkgName:  strings.TrimSpace(q.Get("pkg_name")),
-		NewDays:  newDays,
+		PkgType:    q.Get("pkg_type"),
+		PkgName:    strings.TrimSpace(q.Get("pkg_name")),
+		PkgVersion: strings.TrimSpace(q.Get("pkg_version")),
+		NewDays:    newDays,
 		KEV:      q.Get("kev") == "true",
 		Status:   q.Get("status"),
 	}

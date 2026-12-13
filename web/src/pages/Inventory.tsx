@@ -115,36 +115,38 @@ function PackageFindingsCell({ row, scope }: { row: PackageInventoryRow; scope: 
   const to = `/vulnerabilities${qs({
     view: "findings",
     pkg_name: row.name,
+    pkg_version: row.version,
     pkg_type: row.pkg_type,
     host_id: scope.host_id,
     target_id: scope.target_id,
     group: scope.group,
   })}`
+  const summary = `${num(row.total)} unique active ${row.total === 1 ? "CVE" : "CVEs"} for ${row.name}${row.version ? ` ${row.version}` : ""}${row.kev > 0 ? `, ${num(row.kev)} known exploited` : ""}`
   return (
-    <Box
-      asChild
-      display="inline-flex"
-      alignItems="center"
-      gap="2"
-      rounded="l1"
-      transition="opacity 0.15s"
-      _hover={{ opacity: 0.8 }}
-      focusVisibleRing="outside"
-    >
-      <Link
-        to={to}
-        aria-label={`View ${num(row.total)} findings for ${row.name}${row.kev > 0 ? `, ${num(row.kev)} known exploited` : ""}`}
+    <Tooltip content={`${summary} — click to view finding instances`}>
+      <Box
+        asChild
+        display="inline-flex"
+        alignItems="center"
+        gap="2"
+        rounded="l1"
+        transition="opacity 0.15s"
+        _hover={{ opacity: 0.8 }}
+        focusVisibleRing="outside"
       >
-        <SeverityCounts counts={row} />
-        {row.kev > 0 && <KevBadge count={row.kev} />}
-      </Link>
-    </Box>
+        <Link to={to} aria-label={summary}>
+          <SeverityCounts counts={row} />
+          {row.kev > 0 && <KevBadge count={row.kev} />}
+        </Link>
+      </Box>
+    </Tooltip>
   )
 }
 
 export function InventoryPage() {
   const ps = useParamsState(DEFAULTS)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const [resetGen, setResetGen] = useState(0)
 
   const filters = {
     q: ps.get("q"),
@@ -221,8 +223,8 @@ export function InventoryPage() {
 
       <Toolbar>
         <HStack gap="2" wrap="wrap" w={{ base: "full", md: "auto" }}>
-          <SearchInput value={filters.q} onChange={(v) => ps.set({ q: v })} placeholder="Package name, version, PURL, host…" w={{ base: "full", md: "80" }} />
-          <VersionInput value={filters.version} onChange={onVersionChange} />
+          <SearchInput key={`q-${resetGen}`} value={filters.q} onChange={(v) => ps.set({ q: v })} placeholder="Package name, version, PURL, host…" w={{ base: "full", md: "80" }} />
+          <VersionInput key={`v-${resetGen}`} value={filters.version} onChange={onVersionChange} />
         </HStack>
       </Toolbar>
 
@@ -262,7 +264,13 @@ export function InventoryPage() {
             Target #{filters.target_id} ✕
           </Button>
         )}
-        <ClearFilters show={hasFilters} onClear={() => ps.set(Object.fromEntries(FILTER_KEYS.map((k) => [k, null])))} />
+        <ClearFilters
+          show={hasFilters}
+          onClear={() => {
+            setResetGen((n) => n + 1)
+            ps.set(Object.fromEntries(FILTER_KEYS.map((k) => [k, null])))
+          }}
+        />
       </FilterBar>
 
       {packages.error && <ErrorBox error={packages.error} />}
