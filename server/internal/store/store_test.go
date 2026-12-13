@@ -1524,3 +1524,64 @@ func TestMetricsSnapshot(t *testing.T) {
 		t.Fatalf("images: %+v", snap.Images)
 	}
 }
+
+func TestIngestReportRematchDiscardsSupersededSBOM(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	var notified int
+	s.OnIngest(func(IngestMeta, *IngestResult) { notified++ })
+
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+	repA := fixture(t, "alpine312.json")
+	repB := fixture(t, "app-dir.json")
+
+	resA, err := s.IngestReport(ctx, IngestMeta{
+		Host: "vm-race", Kind: "vm", Target: "/", Source: "server", SBOMSHA: shaA, SBOMSize: 100,
+	}, repA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resB, err := s.IngestReport(ctx, IngestMeta{
+		Host: "vm-race", Kind: "vm", Target: "/", Source: "server", SBOMSHA: shaB, SBOMSize: 200,
+	}, repB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notified != 2 {
+		t.Fatalf("expected 2 initial notifications, got %d", notified)
+	}
+
+	// Simulate an older re-match of SBOM A completing after B became current.
+	stale, err := s.IngestReport(ctx, IngestMeta{
+		Host: "vm-race", Kind: "vm", Target: "/", Source: "server",
+		Rematch: true, ExpectedTargetID: resA.TargetID, ExpectedSBOMSHA: shaA,
+	}, repA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stale.Superseded {
+		t.Fatal("expected superseded re-match result")
+	}
+	if notified != 2 {
+		t.Fatalf("superseded re-match should not notify: got %d", notified)
+	}
+	gotSHA, _, err := s.TargetSBOM(ctx, resB.TargetID)
+	if err != nil || gotSHA != shaB {
+		t.Fatalf("target SBOM = %q, %v; want %q", gotSHA, err, shaB)
+	}
+	targets, err := s.HostTargets(ctx, resB.HostID)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("host targets: %+v, %v", targets, err)
+	}
+	if targets[0].Distro != repB.DistroString() {
+		t.Fatalf("distro = %q, want %q (from SBOM B)", targets[0].Distro, repB.DistroString())
+	}
+	findings, err := s.ListFindings(ctx, FindingFilter{TargetID: resB.TargetID}, Page{Size: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findings.Total != resB.Findings {
+		t.Fatalf("findings count = %d, want %d (from SBOM B)", findings.Total, resB.Findings)
+	}
+}

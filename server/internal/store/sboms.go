@@ -10,14 +10,26 @@ import (
 // SetTargetSBOM records sha as the latest SBOM of a target, with the
 // metadata to re-ingest it with.
 func (s *Store) SetTargetSBOM(ctx context.Context, targetID int64, sha string, size int64, m IngestMeta) error {
+	return upsertTargetSBOM(ctx, s.w, targetID, sha, size, m, now())
+}
+
+func upsertTargetSBOMTx(ctx context.Context, tx *sql.Tx, targetID int64, sha string, size int64, m IngestMeta, ts string) error {
+	return upsertTargetSBOM(ctx, tx, targetID, sha, size, m, ts)
+}
+
+type sqlExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func upsertTargetSBOM(ctx context.Context, ex sqlExecer, targetID int64, sha string, size int64, m IngestMeta, ts string) error {
 	meta, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	_, err = s.w.ExecContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
+	_, err = ex.ExecContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
 		VALUES(?,?,?,?,?) ON CONFLICT(target_id) DO UPDATE SET
 		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at`,
-		targetID, sha, size, string(meta), now())
+		targetID, sha, size, string(meta), ts)
 	return err
 }
 
