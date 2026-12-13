@@ -35,12 +35,15 @@ function packageRowKey(r: PackageInventoryRow): string {
 }
 
 function VersionInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [draft, setDraft] = useState({ base: value, value })
-  const current = draft.base === value ? draft.value : value
+  const [draft, setDraft] = useState<{ base: string; value: string } | null>(null)
+  const current = draft && draft.base === value ? draft.value : value
 
   useEffect(() => {
     if (current === value) return
-    const t = setTimeout(() => onChange(current), 300)
+    const t = setTimeout(() => {
+      setDraft(null)
+      onChange(current)
+    }, 300)
     return () => clearTimeout(t)
   }, [current, value, onChange])
 

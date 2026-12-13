@@ -154,8 +154,13 @@ func run(log *slog.Logger) error {
 		return errors.New(`LABWARDEN_METRICS must be "off" or "bearer"`)
 	}
 	metricsToken := os.Getenv("LABWARDEN_METRICS_TOKEN")
-	if metricsToken != "" && len(metricsToken) < 16 {
-		return errors.New("LABWARDEN_METRICS_TOKEN must be at least 16 characters")
+	if metricsToken != "" {
+		if len(metricsToken) < 16 {
+			return errors.New("LABWARDEN_METRICS_TOKEN must be at least 16 characters")
+		}
+		if strings.HasPrefix(metricsToken, "vxr_") {
+			return errors.New("LABWARDEN_METRICS_TOKEN must not use the managed vxr_ API token prefix")
+		}
 	}
 
 	var groups []string

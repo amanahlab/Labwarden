@@ -1647,25 +1647,31 @@ func TestAPITokens(t *testing.T) {
 		t.Fatalf("unknown token: err = %v, want ErrUnauthorized", err)
 	}
 
-	// last_used is written at most once a minute for the same address.
+	// last_used is written at most once a minute per token, even across alternating addresses.
 	sentinel := stamp(time.Now().UTC().Add(-30 * time.Second))
 	if _, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET last_used=? WHERE id=?`, sentinel, tok.ID); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.VerifyAPIToken(ctx, plain, "10.0.0.1")
-	if err != nil {
+	for _, addr := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.1"} {
+		got, err = s.VerifyAPIToken(ctx, plain, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastUsed != sentinel {
+			t.Fatalf("addr %s: last_used = %q, want throttled sentinel %q", addr, got.LastUsed, sentinel)
+		}
+	}
+	// Once a minute has elapsed, usage metadata refreshes with the caller's address.
+	old := stamp(time.Now().UTC().Add(-2 * time.Minute))
+	if _, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET last_used=? WHERE id=?`, old, tok.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got.LastUsed != sentinel {
-		t.Fatalf("last_used = %q, want throttled sentinel %q", got.LastUsed, sentinel)
-	}
-	// A different address counts as new use and refreshes it.
 	got, err = s.VerifyAPIToken(ctx, plain, "10.0.0.2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LastUsed == sentinel || got.LastIP != "10.0.0.2" {
-		t.Fatalf("ip change did not update: %+v", got)
+	if got.LastUsed == old || got.LastIP != "10.0.0.2" {
+		t.Fatalf("elapsed update did not refresh: %+v", got)
 	}
 
 	// Expired tokens are refused.
@@ -1785,10 +1791,24 @@ func TestPackageInventoryExcludesSupersededAndFailedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok, err := st.ReplaceTargetPackages(ctx, res.TargetID, sha1, []PackageEntry{
-		{Name: "oldpkg", Version: "1.0", Type: "deb", Location: "/var/lib/dpkg/status"},
+		{Name: "libopenssl", Version: "1.0", Type: "deb", Location: "/var/lib/dpkg/status"},
+		{Name: "openssl", Version: "3.0", Type: "deb", Location: "/var/lib/dpkg/status"},
 	})
 	if err != nil || !ok {
 		t.Fatalf("initial index: ok=%v err=%v", ok, err)
+	}
+	// Exact search match ranks ahead of substring matches before pagination.
+	exact, err := st.ListPackages(ctx, PackageFilter{Q: "openssl"}, Page{Page: 1, Size: 1})
+	if err != nil || exact.Total != 2 || len(exact.Items) != 1 || exact.Items[0].Name != "openssl" {
+		t.Fatalf("exact search ranking: %+v, %v", exact, err)
+	}
+	// A redundant failure for an already-indexed SHA must not clobber the valid index.
+	if err := st.MarkTargetPackagesFailed(ctx, res.TargetID, sha1, "transient read error"); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := st.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 25})
+	if err != nil || kept.Total != 2 || kept.IndexStatus.Indexed != 1 || kept.IndexStatus.Failed != 0 {
+		t.Fatalf("valid index clobbered by redundant failure: %+v, %v", kept, err)
 	}
 	// New SBOM arrives and fails to parse; superseded rows must not appear in inventory or ecosystems.
 	if err := st.SetTargetSBOM(ctx, res.TargetID, sha2, 120, IngestMeta{Host: "vm-stale", Target: "/"}); err != nil {

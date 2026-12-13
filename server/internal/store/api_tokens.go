@@ -88,8 +88,8 @@ func (s *Store) RevokeAPIToken(ctx context.Context, id int64) error {
 
 // VerifyAPIToken returns the token plain belongs to, or ErrUnauthorized when
 // it is unknown, revoked or expired. Like ValidSession it records use on the
-// single writer at most once a minute (or when the address changes), so a
-// high-frequency scraper never contends on it.
+// single writer at most once a minute per token, so high-frequency or
+// multi-address scrapers never contend on it.
 func (s *Store) VerifyAPIToken(ctx context.Context, plain, ip string) (*APIToken, error) {
 	var t APIToken
 	var lastUsed, expires, revoked sql.NullString
@@ -106,18 +106,24 @@ func (s *Store) VerifyAPIToken(ctx context.Context, plain, ip string) (*APIToken
 		return nil, ErrUnauthorized
 	}
 	t.LastUsed = lastUsed.String
-	touch := !lastUsed.Valid || lastUsed.String == "" || t.LastIP != ip
+	nowTime := time.Now().UTC()
+	touch := !lastUsed.Valid || lastUsed.String == ""
 	if !touch {
-		if last, err := time.Parse(time.RFC3339, lastUsed.String); err != nil || time.Since(last) >= time.Minute {
+		if last, err := time.Parse(time.RFC3339, lastUsed.String); err != nil || nowTime.Sub(last) >= time.Minute {
 			touch = true
 		}
 	}
 	if touch {
-		ts := now()
-		if _, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET last_used=?, last_ip=? WHERE id=?`, ts, ip, t.ID); err != nil {
-			return nil, err
+		ts := stamp(nowTime)
+		cutoff := stamp(nowTime.Add(-time.Minute))
+		// Best-effort telemetry: enforce the minute bound at update time and
+		// never fail an otherwise valid read if the writer is busy.
+		if res, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET last_used=?, last_ip=?
+			WHERE id=? AND (last_used IS NULL OR last_used='' OR last_used<=?)`, ts, ip, t.ID, cutoff); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				t.LastUsed, t.LastIP = ts, ip
+			}
 		}
-		t.LastUsed, t.LastIP = ts, ip
 	}
 	return &t, nil
 }

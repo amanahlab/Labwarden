@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/amanahlab/labwarden/server/internal/packages"
 )
@@ -54,7 +55,7 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 
 func (s *Store) MarkTargetPackagesFailed(ctx context.Context, targetID int64, expectedSHA, errMsg string) error {
 	_, err := s.w.ExecContext(ctx, `UPDATE target_sboms SET pkgs_status='failed', pkgs_error=?
-		WHERE target_id=? AND sha256=?`, errMsg, targetID, expectedSHA)
+		WHERE target_id=? AND sha256=? AND NOT (pkgs_status='indexed' AND pkgs_sha=sha256)`, errMsg, targetID, expectedSHA)
 	return err
 }
 
@@ -222,6 +223,13 @@ func (s *Store) ListPackages(ctx context.Context, f PackageFilter, p Page) (*Pac
 	if out.Total == 0 {
 		return out, nil
 	}
+	orderBy := p.orderBy(packageSorts, "name", "i.name,i.version,i.type")
+	queryArgs := append([]any{}, args...)
+	if f.Q != "" && (p.Sort == "" || p.Sort == "name") {
+		orderBy = ` ORDER BY CASE WHEN LOWER(i.name)=LOWER(?) THEN 0 WHEN LOWER(i.version)=LOWER(?) THEN 1 ELSE 2 END, ` +
+			strings.TrimPrefix(orderBy, " ORDER BY ")
+		queryArgs = append(queryArgs, f.Q, f.Q)
+	}
 	q := inventory + packageCountsSQL + `
 		SELECT i.name, i.version, i.type, MAX(i.purl), COUNT(DISTINCT i.host_id) hosts,
 		       json_group_array(json_object('id',i.target_id,'name',i.target_name,'host_id',i.host_id,
@@ -229,8 +237,8 @@ func (s *Store) ListPackages(ctx context.Context, f PackageFilter, p Page) (*Pac
 		       COALESCE(c.vulns,0) vulns, COALESCE(c.kev,0), COALESCE(c.critical,0), COALESCE(c.high,0),
 		       COALESCE(c.medium,0), COALESCE(c.low,0), COALESCE(c.negligible,0), COALESCE(c.unknown,0), COALESCE(c.fixable,0)
 		FROM inventory i` + join + ` GROUP BY i.name,i.version,i.type` +
-		p.orderBy(packageSorts, "name", "i.name,i.version,i.type") + p.limit()
-	rows, err := tx.QueryContext(ctx, q, args...)
+		orderBy + p.limit()
+	rows, err := tx.QueryContext(ctx, q, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
