@@ -1688,10 +1688,24 @@ func TestPackageInventoryExcludesSupersededAndFailedIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok, err := st.ReplaceTargetPackages(ctx, res.TargetID, sha1, []PackageEntry{
-		{Name: "oldpkg", Version: "1.0", Type: "deb", Location: "/var/lib/dpkg/status"},
+		{Name: "libopenssl", Version: "1.0", Type: "deb", Location: "/var/lib/dpkg/status"},
+		{Name: "openssl", Version: "3.0", Type: "deb", Location: "/var/lib/dpkg/status"},
 	})
 	if err != nil || !ok {
 		t.Fatalf("initial index: ok=%v err=%v", ok, err)
+	}
+	// Exact search match ranks ahead of substring matches before pagination.
+	exact, err := st.ListPackages(ctx, PackageFilter{Q: "openssl"}, Page{Page: 1, Size: 1})
+	if err != nil || exact.Total != 2 || len(exact.Items) != 1 || exact.Items[0].Name != "openssl" {
+		t.Fatalf("exact search ranking: %+v, %v", exact, err)
+	}
+	// A redundant failure for an already-indexed SHA must not clobber the valid index.
+	if err := st.MarkTargetPackagesFailed(ctx, res.TargetID, sha1, "transient read error"); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := st.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 25})
+	if err != nil || kept.Total != 2 || kept.IndexStatus.Indexed != 1 || kept.IndexStatus.Failed != 0 {
+		t.Fatalf("valid index clobbered by redundant failure: %+v, %v", kept, err)
 	}
 	// New SBOM arrives and fails to parse; superseded rows must not appear in inventory or ecosystems.
 	if err := st.SetTargetSBOM(ctx, res.TargetID, sha2, 120, IngestMeta{Host: "vm-stale", Target: "/"}); err != nil {
