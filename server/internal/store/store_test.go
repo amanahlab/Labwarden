@@ -1394,25 +1394,31 @@ func TestAPITokens(t *testing.T) {
 		t.Fatalf("unknown token: err = %v, want ErrUnauthorized", err)
 	}
 
-	// last_used is written at most once a minute for the same address.
+	// last_used is written at most once a minute per token, even across alternating addresses.
 	sentinel := stamp(time.Now().UTC().Add(-30 * time.Second))
 	if _, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET last_used=? WHERE id=?`, sentinel, tok.ID); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.VerifyAPIToken(ctx, plain, "10.0.0.1")
-	if err != nil {
+	for _, addr := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.1"} {
+		got, err = s.VerifyAPIToken(ctx, plain, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastUsed != sentinel {
+			t.Fatalf("addr %s: last_used = %q, want throttled sentinel %q", addr, got.LastUsed, sentinel)
+		}
+	}
+	// Once a minute has elapsed, usage metadata refreshes with the caller's address.
+	old := stamp(time.Now().UTC().Add(-2 * time.Minute))
+	if _, err := s.w.ExecContext(ctx, `UPDATE api_tokens SET last_used=? WHERE id=?`, old, tok.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got.LastUsed != sentinel {
-		t.Fatalf("last_used = %q, want throttled sentinel %q", got.LastUsed, sentinel)
-	}
-	// A different address counts as new use and refreshes it.
 	got, err = s.VerifyAPIToken(ctx, plain, "10.0.0.2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LastUsed == sentinel || got.LastIP != "10.0.0.2" {
-		t.Fatalf("ip change did not update: %+v", got)
+	if got.LastUsed == old || got.LastIP != "10.0.0.2" {
+		t.Fatalf("elapsed update did not refresh: %+v", got)
 	}
 
 	// Expired tokens are refused.
