@@ -6,7 +6,9 @@ web/dist/*
 coverage/
 
 # runtime data
-/data/
+data/
+!server/internal/eol/data/
+!server/internal/eol/data/endoflife.json
 *.db
 *.db-wal
 *.db-shm

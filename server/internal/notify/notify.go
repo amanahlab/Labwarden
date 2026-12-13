@@ -510,7 +510,10 @@ func (n *Notifier) SendDigest(ctx context.Context) error {
 			fmt.Sprintf("%d outdated images, %d stale hosts, %d failing hosts.", d.OutdatedImages, d.StaleHosts, d.FailingHosts),
 		},
 	}
-	if d.EOLHosts > 0 || d.EOLTargets > 0 {
+	if d.EOLUnavailable {
+		n.log.Warn("digest: end-of-life data unavailable")
+		msg.Lines = append(msg.Lines, "End of life (EOL): unavailable.")
+	} else if d.EOLHosts > 0 || d.EOLTargets > 0 {
 		msg.Lines = append(msg.Lines, fmt.Sprintf("End of life (EOL): %d hosts, %d targets.", d.EOLHosts, d.EOLTargets))
 	}
 	if n.cfg.PublicURL != "" {

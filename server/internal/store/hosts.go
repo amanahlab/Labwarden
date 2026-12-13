@@ -178,9 +178,8 @@ func (s *Store) GetHost(ctx context.Context, id int64) (*HostRow, error) {
 		return nil, err
 	}
 	h.EOL = idx.host(h.Kind, h.OS)
-	if targetEOL, err := s.hostTargetEOLCounts(ctx, idx); err == nil {
-		tc := targetEOL[h.ID]
-		h.EOLTargets, h.EOLApproachingTargets = tc[0], tc[1]
+	if eolN, appN, err := s.hostTargetEOLCountsFor(ctx, idx, h.ID); err == nil {
+		h.EOLTargets, h.EOLApproachingTargets = eolN, appN
 	}
 	return h, nil
 }

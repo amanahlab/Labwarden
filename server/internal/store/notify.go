@@ -247,6 +247,7 @@ type DigestStats struct {
 	FailingHosts   int
 	EOLHosts       int
 	EOLTargets     int
+	EOLUnavailable bool
 }
 
 // DigestSummary counts new and fixed findings over the last days days and the
@@ -273,7 +274,8 @@ func (s *Store) DigestSummary(ctx context.Context, days int) (*DigestStats, erro
 	}
 	lifecycle, err := s.EOLOverview(ctx)
 	if err != nil {
-		return nil, err
+		out.EOLUnavailable = true
+		return out, nil
 	}
 	out.EOLHosts, out.EOLTargets = lifecycle.expired()
 	return out, nil

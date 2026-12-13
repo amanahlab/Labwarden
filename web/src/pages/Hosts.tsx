@@ -170,7 +170,7 @@ function HostTable({ ps, hosts, loading, compact }: { ps: PS; hosts?: HostRow[];
                     </Badge>
                   </Tooltip>
                 )}
-                {(h.eol_targets ?? 0) === 0 && (h.eol_approaching_targets ?? 0) > 0 && (
+                {(h.eol_approaching_targets ?? 0) > 0 && (
                   <Tooltip content="Active scan targets on this host approaching end of life">
                     <Badge asChild colorPalette="yellow" variant="subtle" size="sm">
                       <Link to={`/hosts/${h.id}?tab=targets`}>

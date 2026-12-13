@@ -133,6 +133,32 @@ func (s *Store) hostTargetEOLCounts(ctx context.Context, idx eolIndex) (map[int6
 	return counts, rows.Err()
 }
 
+// hostTargetEOLCountsFor returns active target EOL counts for a single host
+// (using the targets host_id index prefix).
+func (s *Store) hostTargetEOLCountsFor(ctx context.Context, idx eolIndex, hostID int64) (eolCount, approaching int, err error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT distro FROM targets WHERE host_id=? AND retired_at IS NULL AND distro <> ''`, hostID)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var distro string
+		if err := rows.Scan(&distro); err != nil {
+			return 0, 0, err
+		}
+		info := idx.lookup(eol.NormalizeDistro(distro))
+		if info == nil {
+			continue
+		}
+		if info.State == "eol" {
+			eolCount++
+		} else if info.State == "approaching" {
+			approaching++
+		}
+	}
+	return eolCount, approaching, rows.Err()
+}
+
 type EOLHostRow struct {
 	ID    int64     `json:"id"`
 	Name  string    `json:"name"`

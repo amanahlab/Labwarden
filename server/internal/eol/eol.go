@@ -63,15 +63,17 @@ func NormalizeDistro(distro string) (product, cycle string) {
 	switch m[1] {
 	case "debian", "ubuntu", "rhel", "almalinux", "fedora", "centos", "sles", "raspbian":
 		product = m[1]
+	case "redhat":
+		product = "rhel"
 	case "alpine", "alpine-linux":
 		product = "alpine-linux"
-	case "rocky", "rocky-linux":
+	case "rocky", "rockylinux", "rocky-linux":
 		product = "rocky-linux"
-	case "amzn", "amazon-linux":
+	case "amzn", "amazonlinux", "amazon-linux":
 		product = "amazon-linux"
-	case "opensuse-leap", "opensuse":
+	case "opensuse-leap", "opensuseleap", "opensuse":
 		product = "opensuse"
-	case "ol", "oracle-linux":
+	case "ol", "oraclelinux", "oracle-linux":
 		product = "oracle-linux"
 	default:
 		return "", ""
@@ -118,7 +120,7 @@ func normalizeVersion(product, version string) (string, string) {
 		}
 	case "sles":
 		if !dotted {
-			return product, major
+			return product, major + ".0"
 		}
 	default:
 		return product, major
