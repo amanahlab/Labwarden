@@ -100,13 +100,11 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 	start := time.Now()
 	rep, sha, size, err := s.scanImage(ctx, c.Ref)
 	meta := store.IngestMeta{Host: c.HostName, Kind: "central", Group: c.Group, Target: c.Ref, Source: "server",
-		IntervalSec: c.IntervalMin * 60, DurationMS: time.Since(start).Milliseconds(), AgentVersion: "server"}
+		IntervalSec: c.IntervalMin * 60, DurationMS: time.Since(start).Milliseconds(), AgentVersion: "server",
+		SBOMSHA: sha, SBOMSize: size}
 	var res *store.IngestResult
 	if err == nil {
 		res, err = s.st.IngestReport(ctx, meta, rep)
-	}
-	if err == nil {
-		err = s.st.SetTargetSBOM(ctx, res.TargetID, sha, size, meta)
 	}
 	if err == nil {
 		if s.onSBOMStored != nil {

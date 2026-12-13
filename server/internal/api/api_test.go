@@ -1032,6 +1032,22 @@ func TestAPITokenCreateCrossOrigin(t *testing.T) {
 	}
 }
 
+func TestAPITokenStorageFailureReturns500(t *testing.T) {
+	ts, st := newTestServer(t)
+	_, plain, err := st.CreateAPIToken(context.Background(), "db-err", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 15; i++ {
+		if code := bearerRequest(t, ts, http.MethodGet, "/summary", plain, "", ""); code != http.StatusInternalServerError {
+			t.Fatalf("attempt %d after store close: status %d, want 500", i+1, code)
+		}
+	}
+}
+
 const testMetricsToken = "metrics-token-0123456789"
 
 // getMetrics GETs /metrics (root path, outside /api/v1) and returns the
@@ -1433,5 +1449,49 @@ func TestExportSBOMAbortsOnCapExceeded(t *testing.T) {
 	defer resp.Body.Close()
 	if _, err := io.ReadAll(resp.Body); err == nil {
 		t.Fatal("expected aborted HTTP transfer on oversized SBOM, got clean EOF")
+	}
+}
+
+func TestExportSBOMAbortsOnCorruptGzipMidStream(t *testing.T) {
+	dir := t.TempDir()
+	sb, err := sboms.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create a valid stored SBOM large enough (>128 KiB) that HTTP 200 headers
+	// and initial body bytes are flushed before the trailing corrupt gzip block.
+	sha, sz, err := sb.Put(strings.NewReader(`{"artifacts":[]}` + strings.Repeat(" ", 256<<10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gzPath := filepath.Join(dir, sha+".json.gz")
+	raw, err := os.ReadFile(gzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Truncate the gzip trailer/final deflate block so gzip.NewReader succeeds
+	// and streams initial data, then io.Copy fails mid-stream.
+	if err := os.WriteFile(gzPath, raw[:len(raw)-16], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts, st := newTestServerWith(t, func(c *Config) { c.SBOMs = sb })
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "vm-corrupt", Kind: "vm", Target: "/", RunID: "r1", Source: "agent", SBOMSHA: sha, SBOMSize: sz,
+	}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+	resp, err := c.Get(fmt.Sprintf("%s/api/v1/targets/%d/sbom", ts.URL, res.TargetID))
+	if err != nil {
+		return // transport abort before headers is also acceptable
+	}
+	defer resp.Body.Close()
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("expected aborted HTTP transfer on corrupt gzip stream, got clean EOF")
 	}
 }
