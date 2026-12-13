@@ -1296,4 +1296,32 @@ func TestMetricsBearerWhenDashboardAuthDisabled(t *testing.T) {
 	} else {
 		resp.Body.Close()
 	}
+	// Bare Authorization value without the Bearer scheme is refused.
+	bareReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/metrics", nil)
+	bareReq.Header.Set("Authorization", testMetricsToken)
+	if resp, err := http.DefaultClient.Do(bareReq); err != nil {
+		t.Fatal(err)
+	} else if resp.StatusCode != http.StatusUnauthorized {
+		resp.Body.Close()
+		t.Fatalf("bare Authorization header: status %d, want 401", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+	// Lockout pauses the static env secret while keeping managed vxr_ tokens working.
+	for range 6 {
+		resp := getMetrics(t, ts, nil, "wrong-metrics-token-guess")
+		resp.Body.Close()
+	}
+	if resp := getMetrics(t, ts, nil, testMetricsToken); resp.StatusCode != http.StatusTooManyRequests {
+		resp.Body.Close()
+		t.Fatalf("static token during lockout: status %d, want 429", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+	if resp := getMetrics(t, ts, nil, plain); resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("managed vxr_ token during lockout: status %d, want 200", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
 }

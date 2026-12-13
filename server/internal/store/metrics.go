@@ -2,13 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 )
 
 // MetricsSnapshot is the fleet state the /metrics endpoint publishes. It is
-// computed live from current_findings and the container/host tables, never
-// from stats_daily (a trend point lags up to a day and exists only once the
-// housekeeping job has run). Everything runs on the read pool.
+// computed live from current_findings and the container/host tables inside one
+// read-only transaction so every metric in a scrape comes from the same
+// snapshot. Never reads from stats_daily (a trend point lags up to a day).
 type MetricsSnapshot struct {
 	Findings        Counts         // active findings by severity
 	Vulnerabilities Counts         // active unique vulnerabilities by severity
@@ -20,8 +21,14 @@ type MetricsSnapshot struct {
 }
 
 func (s *Store) MetricsSnapshot(ctx context.Context) (*MetricsSnapshot, error) {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	var out MetricsSnapshot
-	q := func(query string, dest ...any) error { return s.r.QueryRowContext(ctx, query).Scan(dest...) }
+	q := func(query string, dest ...any) error { return tx.QueryRowContext(ctx, query).Scan(dest...) }
 
 	f := &out.Findings
 	if err := q(`SELECT COALESCE(SUM(severity='Critical'),0), COALESCE(SUM(severity='High'),0), COALESCE(SUM(severity='Medium'),0),
@@ -40,15 +47,28 @@ func (s *Store) MetricsSnapshot(ctx context.Context) (*MetricsSnapshot, error) {
 		return nil, err
 	}
 
-	var err error
 	// Groups are the only dynamic metric label; they are bounded by the
 	// fleet itself, so there is no LIMIT here as on the summary page.
-	if out.Groups, err = s.nameCounts(ctx, `SELECT grp, COUNT(*) FROM `+activeCF+` GROUP BY grp ORDER BY grp`); err != nil {
+	grows, err := tx.QueryContext(ctx, `SELECT grp, COUNT(*) FROM `+activeCF+` GROUP BY grp ORDER BY grp`)
+	if err != nil {
+		return nil, err
+	}
+	out.Groups = []NameCount{}
+	for grows.Next() {
+		var n NameCount
+		if err := grows.Scan(&n.Name, &n.Count); err != nil {
+			grows.Close()
+			return nil, err
+		}
+		out.Groups = append(out.Groups, n)
+	}
+	grows.Close()
+	if err := grows.Err(); err != nil {
 		return nil, err
 	}
 
 	out.Hosts = map[string]int{"ok": 0, "stale": 0, "failing": 0}
-	hrows, err := s.r.QueryContext(ctx, `SELECT `+hostStatusSQL+`, COUNT(*) FROM hosts h GROUP BY 1`)
+	hrows, err := tx.QueryContext(ctx, `SELECT `+hostStatusSQL+`, COUNT(*) FROM hosts h GROUP BY 1`)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +95,7 @@ func (s *Store) MetricsSnapshot(ctx context.Context) (*MetricsSnapshot, error) {
 	for _, st := range ImageStatuses {
 		out.Images[st] = 0
 	}
-	irows, err := s.r.QueryContext(ctx, `SELECT status, COUNT(*) FROM (SELECT `+imageStatusSQL+` AS status
+	irows, err := tx.QueryContext(ctx, `SELECT status, COUNT(*) FROM (SELECT `+imageStatusSQL+` AS status
 		FROM (`+strings.Replace(imageGroupSQL, "%s", "", 1)+`) g
 		LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag) GROUP BY status`)
 	if err != nil {
