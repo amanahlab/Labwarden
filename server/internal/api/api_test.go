@@ -958,3 +958,19 @@ func TestAPITokenCreateCrossOrigin(t *testing.T) {
 		t.Fatalf("cross-origin create: status %d, want 403", resp.StatusCode)
 	}
 }
+
+func TestAPITokenStorageFailureReturns500(t *testing.T) {
+	ts, st := newTestServer(t)
+	_, plain, err := st.CreateAPIToken(context.Background(), "db-err", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 15; i++ {
+		if code := bearerRequest(t, ts, http.MethodGet, "/summary", plain, "", ""); code != http.StatusInternalServerError {
+			t.Fatalf("attempt %d after store close: status %d, want 500", i+1, code)
+		}
+	}
+}
