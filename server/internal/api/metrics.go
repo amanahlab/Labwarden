@@ -84,17 +84,22 @@ func (s *Server) metricsAuthorized(w http.ResponseWriter, r *http.Request) bool 
 		_, _ = io.WriteString(w, msg+"\n")
 		return false
 	}
-	tok := bearer(r)
-	if s.cfg.MetricsToken != "" && tok != "" {
+	ip := s.clientIP(r)
+	tok, ok := strictBearer(r)
+	if ok && s.cfg.MetricsToken != "" && !apiTokenRe.MatchString(tok) && s.tokenLimiter.blocked(ip) == 0 {
 		a := sha256.Sum256([]byte(tok))
 		b := sha256.Sum256([]byte(s.cfg.MetricsToken))
 		if subtle.ConstantTimeCompare(a[:], b[:]) == 1 {
 			return true
 		}
 	}
-	valid, throttled := s.validAPIToken(r)
+	valid, throttled, err := s.validAPIToken(r)
+	if err != nil {
+		s.log.Error("verify metrics token", "path", r.URL.Path, "err", err)
+		return deny(http.StatusInternalServerError, "internal error")
+	}
 	if throttled {
-		wait := s.tokenLimiter.blocked(s.clientIP(r))
+		wait := s.tokenLimiter.blocked(ip)
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		return deny(http.StatusTooManyRequests, "too many failed attempts, try again later")
 	}
