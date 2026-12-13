@@ -29,16 +29,26 @@ type IngestMeta struct {
 	// Rematch marks a re-match of a stored SBOM: the host was not heard
 	// from, so its last_seen stays.
 	Rematch bool `json:"-"`
+	// ExpectedTargetID and ExpectedSBOMSHA guard re-match ingestion so a
+	// slow re-match cannot overwrite a newer SBOM's scan and distro.
+	ExpectedTargetID int64  `json:"-"`
+	ExpectedSBOMSHA  string `json:"-"`
+	// SBOMSHA and SBOMSize, when set on a fresh scan, record target_sboms
+	// in the same write transaction as the scan and findings.
+	SBOMSHA  string `json:"-"`
+	SBOMSize int64  `json:"-"`
 }
 
 type IngestResult struct {
-	HostID   int64  `json:"host_id"`
-	TargetID int64  `json:"target_id"`
-	ScanID   int64  `json:"scan_id"`
-	Target   string `json:"target"`
-	Findings int    `json:"findings"`
-	New      int    `json:"new"`
-	Fixed    int    `json:"fixed"`
+	HostID     int64  `json:"host_id"`
+	TargetID   int64  `json:"target_id"`
+	ScanID     int64  `json:"scan_id"`
+	Target     string `json:"target"`
+	Findings   int    `json:"findings"`
+	New        int    `json:"new"`
+	Fixed      int    `json:"fixed"`
+	Superseded        bool `json:"-"`
+	NeedsPackageIndex bool `json:"-"`
 	// NewFindings lists findings absent from the previous scan of the target
 	// (every finding on a first scan). Used for notifications.
 	NewFindings []NewFinding `json:"-"`
@@ -79,6 +89,27 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	if m.Rematch && m.ExpectedSBOMSHA != "" {
+		var currentSHA string
+		if m.ExpectedTargetID > 0 {
+			err = tx.QueryRowContext(ctx, `SELECT ts.sha256 FROM target_sboms ts
+				JOIN targets t ON t.id = ts.target_id WHERE ts.target_id = ? AND t.retired_at IS NULL`,
+				m.ExpectedTargetID).Scan(&currentSHA)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT ts.sha256 FROM hosts h
+				JOIN targets t ON t.host_id = h.id
+				JOIN target_sboms ts ON ts.target_id = t.id
+				WHERE h.name = ? AND t.name = ? AND t.retired_at IS NULL`,
+				m.Host, targetName).Scan(&currentSHA)
+		}
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && currentSHA != m.ExpectedSBOMSHA) {
+			return &IngestResult{TargetID: m.ExpectedTargetID, Target: targetName, Superseded: true}, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("check rematch sbom: %w", err)
+		}
+	}
 
 	hostID, err := upsertHost(ctx, tx, m, ts)
 	if err != nil {
@@ -248,6 +279,15 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		targetID, targetID); err != nil {
 		return nil, err
 	}
+	var needsPackageIndex bool
+	if !m.Rematch && m.SBOMSHA != "" {
+		sm := m
+		sm.Target = targetName
+		needsPackageIndex, err = upsertTargetSBOMTx(ctx, tx, targetID, m.SBOMSHA, m.SBOMSize, sm, ts)
+		if err != nil {
+			return nil, fmt.Errorf("record target sbom: %w", err)
+		}
+	}
 	if err := refreshDaily(ctx, tx); err != nil {
 		return nil, fmt.Errorf("daily stats: %w", err)
 	}
@@ -255,7 +295,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		return nil, err
 	}
 	res := &IngestResult{HostID: hostID, TargetID: targetID, ScanID: scanID, Target: targetName,
-		Findings: len(findings), New: newCount, Fixed: fixedCount, NewFindings: fresh}
+		Findings: len(findings), New: newCount, Fixed: fixedCount, NeedsPackageIndex: needsPackageIndex, NewFindings: fresh}
 	if s.onIngest != nil {
 		s.onIngest(m, res)
 	}

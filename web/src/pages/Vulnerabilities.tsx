@@ -60,7 +60,7 @@ import { toaster } from "@/components/ui/toaster"
 import { FIX_OPTIONS, STATUS_OPTIONS } from "@/lib/options"
 
 const DEFAULTS = { view: "vulns", sort: "severity", order: "desc", status: "active", size: "25" }
-const FILTER_KEYS = ["q", "severity", "fix", "kev", "group", "pkg_type", "status", "new_days", "pkg_name", "host_id", "target_id", "location"]
+const FILTER_KEYS = ["q", "severity", "fix", "kev", "group", "pkg_type", "status", "new_days", "pkg_name", "pkg_version", "host_id", "target_id", "location"]
 const TRIAGE_FILTER_KEYS = ["q", "scope", "status", "expired", "group", "host_id"]
 const TRIAGE_SORTS = new Set(["updated", "expiry", "severity", "vuln_id", "scope", "status"])
 const PACKAGE_FIX_OPTIONS: [string, string][] = [["all", "Any fix state"], ...FIX_OPTIONS]
@@ -81,6 +81,7 @@ export function VulnerabilitiesPage() {
     status: ps.get("status"),
     new_days: ps.get("new_days"),
     pkg_name: ps.get("pkg_name"),
+    pkg_version: ps.get("pkg_version"),
     host_id: ps.get("host_id"),
     target_id: ps.get("target_id"),
     location: ps.get("location"),
@@ -314,6 +315,11 @@ export function VulnerabilitiesPage() {
           {filters.pkg_name && (
             <Button size="xs" variant="subtle" maxW="sm" title={filters.pkg_name} onClick={() => ps.set({ pkg_name: null })}>
               <Text truncate>Package {filters.pkg_name}</Text> ✕
+            </Button>
+          )}
+          {filters.pkg_version && (
+            <Button size="xs" variant="subtle" maxW="sm" title={filters.pkg_version} onClick={() => ps.set({ pkg_version: null })}>
+              <Text truncate>Version {filters.pkg_version}</Text> ✕
             </Button>
           )}
           {filters.host_id && (

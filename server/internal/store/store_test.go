@@ -1835,3 +1835,142 @@ func TestPackageInventoryExcludesSupersededAndFailedIndex(t *testing.T) {
 		t.Fatalf("expected 0 ecosystems after failed replacement index, got %v", ecos)
 	}
 }
+
+func TestIngestReportRematchDiscardsSupersededSBOM(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	var notified int
+	s.OnIngest(func(IngestMeta, *IngestResult) { notified++ })
+
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+	repA := fixture(t, "alpine312.json")
+	repB := fixture(t, "app-dir.json")
+
+	resA, err := s.IngestReport(ctx, IngestMeta{
+		Host: "vm-race", Kind: "vm", Target: "/", Source: "server", SBOMSHA: shaA, SBOMSize: 100,
+	}, repA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resB, err := s.IngestReport(ctx, IngestMeta{
+		Host: "vm-race", Kind: "vm", Target: "/", Source: "server", SBOMSHA: shaB, SBOMSize: 200,
+	}, repB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notified != 2 {
+		t.Fatalf("expected 2 initial notifications, got %d", notified)
+	}
+
+	// Simulate an older re-match of SBOM A completing after B became current.
+	stale, err := s.IngestReport(ctx, IngestMeta{
+		Host: "vm-race", Kind: "vm", Target: "/", Source: "server",
+		Rematch: true, ExpectedTargetID: resA.TargetID, ExpectedSBOMSHA: shaA,
+	}, repA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stale.Superseded {
+		t.Fatal("expected superseded re-match result")
+	}
+	if notified != 2 {
+		t.Fatalf("superseded re-match should not notify: got %d", notified)
+	}
+	gotSHA, _, err := s.TargetSBOM(ctx, resB.TargetID)
+	if err != nil || gotSHA != shaB {
+		t.Fatalf("target SBOM = %q, %v; want %q", gotSHA, err, shaB)
+	}
+	targets, err := s.HostTargets(ctx, resB.HostID)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("host targets: %+v, %v", targets, err)
+	}
+	if targets[0].Distro != repB.DistroString() {
+		t.Fatalf("distro = %q, want %q (from SBOM B)", targets[0].Distro, repB.DistroString())
+	}
+	findings, err := s.ListFindings(ctx, FindingFilter{TargetID: resB.TargetID}, Page{Size: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findings.Total != resB.Findings {
+		t.Fatalf("findings count = %d, want %d (from SBOM B)", findings.Total, resB.Findings)
+	}
+}
+
+func TestPackageInventorySkipsAlreadyIndexedIdenticalSBOM(t *testing.T) {
+	ctx := context.Background()
+	st := openTest(t)
+	sha1 := strings.Repeat("1", 64)
+	rep := fixture(t, "app-dir.json")
+	res1, err := st.IngestReport(ctx, IngestMeta{
+		Host: "vm-same", Kind: "vm", Target: "/", Source: "server", SBOMSHA: sha1, SBOMSize: 100,
+	}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res1.NeedsPackageIndex {
+		t.Fatal("initial upload should need package indexing")
+	}
+	ok, err := st.ReplaceTargetPackages(ctx, res1.TargetID, sha1, []PackageEntry{
+		{Name: "openssl", Version: "3.0.1", Type: "deb", Location: "/var/lib/dpkg/status"},
+	})
+	if err != nil || !ok {
+		t.Fatalf("initial ReplaceTargetPackages: ok=%v err=%v", ok, err)
+	}
+
+	// Identical SBOM re-upload must not request re-indexing or rewrite valid rows.
+	res2, err := st.IngestReport(ctx, IngestMeta{
+		Host: "vm-same", Kind: "vm", Target: "/", Source: "server", SBOMSHA: sha1, SBOMSize: 100,
+	}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.NeedsPackageIndex {
+		t.Fatal("identical already-indexed SBOM should not request re-indexing")
+	}
+	rewrote, err := st.ReplaceTargetPackages(ctx, res2.TargetID, sha1, []PackageEntry{
+		{Name: "sentinel", Version: "9.9.9", Type: "deb", Location: "/tmp"},
+	})
+	if err != nil || rewrote {
+		t.Fatalf("already-indexed SHA should not rewrite rows: rewrote=%v err=%v", rewrote, err)
+	}
+	list, err := st.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 25})
+	if err != nil || list.Total != 1 || list.Items[0].Name != "openssl" {
+		t.Fatalf("existing packages modified: %+v, %v", list, err)
+	}
+}
+
+func TestFindingsFilterByPkgVersion(t *testing.T) {
+	ctx := context.Background()
+	st := openTest(t)
+	rep := func(cve, ver string) *grype.Report {
+		raw := fmt.Sprintf(`{
+			"matches": [{
+				"vulnerability": {"id": %q, "severity": "High", "fix": {"versions": ["3.0.9"], "state": "fixed"}},
+				"artifact": {"name": "openssl", "version": %q, "type": "deb", "locations": [{"path": "/var/lib/dpkg/status"}]}
+			}],
+			"source": {"type": "directory", "target": "/"},
+			"distro": {"name": "debian", "version": "12"},
+			"descriptor": {"name": "grype", "version": "0.100.0"}
+		}`, cve, ver)
+		r, err := grype.Parse(strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if _, err := st.IngestReport(ctx, IngestMeta{Host: "h-v1", Kind: "vm", Target: "/"}, rep("CVE-2026-1001", "1.1.1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(ctx, IngestMeta{Host: "h-v3", Kind: "vm", Target: "/"}, rep("CVE-2026-3001", "3.0.1")); err != nil {
+		t.Fatal(err)
+	}
+	f1, err := st.ListFindings(ctx, FindingFilter{PkgName: "openssl", PkgVersion: "1.1.1", PkgType: "deb"}, Page{Size: 25})
+	if err != nil || f1.Total != 1 || f1.Items[0].VulnID != "CVE-2026-1001" {
+		t.Fatalf("version 1.1.1 findings: %+v, %v", f1, err)
+	}
+	f3, err := st.ListFindings(ctx, FindingFilter{PkgName: "openssl", PkgVersion: "3.0.1", PkgType: "deb"}, Page{Size: 25})
+	if err != nil || f3.Total != 1 || f3.Items[0].VulnID != "CVE-2026-3001" {
+		t.Fatalf("version 3.0.1 findings: %+v, %v", f3, err)
+	}
+}

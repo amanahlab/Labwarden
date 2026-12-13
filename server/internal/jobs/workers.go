@@ -149,6 +149,7 @@ func (w *rematchWorker) Work(ctx context.Context, job *river.Job[RematchArgs]) e
 	}
 	defer os.Remove(path)
 	m.Rematch, m.RunID, m.DurationMS = true, "", 0
+	m.ExpectedTargetID, m.ExpectedSBOMSHA = job.Args.TargetID, sha
 	if _, err := w.q.sc.MatchSBOM(ctx, m, path); err != nil {
 		return fmt.Errorf("re-match %s/%s: %w", m.Host, m.Target, err)
 	}
@@ -251,16 +252,15 @@ func (w *matchSBOMWorker) Work(ctx context.Context, job *river.Job[MatchSBOMArgs
 		return fmt.Errorf("sbom of %s/%s: %w", a.Host, a.Target, err)
 	}
 	defer os.Remove(path)
-	res, err := w.q.sc.MatchSBOM(ctx, a.Meta, path)
+	meta := a.Meta
+	meta.SBOMSHA, meta.SBOMSize = a.SHA256, a.Size
+	res, err := w.q.sc.MatchSBOM(ctx, meta, path)
 	if err != nil { // the error handler records the final failure
 		return fmt.Errorf("match %s/%s: %w", a.Host, a.Target, err)
 	}
-	m := a.Meta
-	m.Target = res.Target
-	if err := w.q.st.SetTargetSBOM(ctx, res.TargetID, a.SHA256, a.Size, m); err != nil {
-		return err
+	if res.NeedsPackageIndex {
+		w.q.EnqueueIndexPackages(ctx, res.TargetID, a.SHA256)
 	}
-	w.q.EnqueueIndexPackages(ctx, res.TargetID, a.SHA256)
 	w.q.event(ctx, "info", a.Meta, fmt.Sprintf("matched SBOM for %s: %d findings (%d new, %d fixed)",
 		res.Target, res.Findings, res.New, res.Fixed))
 	return nil

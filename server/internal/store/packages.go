@@ -20,10 +20,12 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 		return false, err
 	}
 	defer tx.Rollback()
-	var current bool
-	err = tx.QueryRowContext(ctx, `SELECT t.retired_at IS NULL AND ts.sha256=?
-		FROM targets t JOIN target_sboms ts ON ts.target_id=t.id WHERE t.id=?`, expectedSHA, targetID).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !current) {
+	var current, alreadyIndexed bool
+	err = tx.QueryRowContext(ctx, `SELECT t.retired_at IS NULL AND ts.sha256=?,
+		  ts.pkgs_status='indexed' AND ts.pkgs_sha=?
+		FROM targets t JOIN target_sboms ts ON ts.target_id=t.id WHERE t.id=?`,
+		expectedSHA, expectedSHA, targetID).Scan(&current, &alreadyIndexed)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!current || alreadyIndexed)) {
 		return false, nil
 	}
 	if err != nil {

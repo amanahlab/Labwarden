@@ -109,9 +109,10 @@ type FindingFilter struct {
 	VulnID   string
 	Location string // exact package path; "" = any
 	Group    string
-	PkgType  string
-	PkgName  string
-	NewDays  int // only findings first seen within this many days; 0 = any
+	PkgType    string
+	PkgName    string
+	PkgVersion string
+	NewDays    int // only findings first seen within this many days; 0 = any
 	KEV      bool
 	Status   string
 }
@@ -145,6 +146,9 @@ func (f FindingFilter) apply(w *where) {
 	}
 	if f.PkgName != "" {
 		w.add("cf.pkg_name = ?", f.PkgName)
+	}
+	if f.PkgVersion != "" {
+		w.add("cf.pkg_version = ?", f.PkgVersion)
 	}
 	if f.NewDays > 0 {
 		if f.NewDays > 365 {
