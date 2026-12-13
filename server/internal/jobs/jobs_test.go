@@ -389,8 +389,6 @@ func TestRematchUsesTheStoredSBOMAndLeavesTheHostAlone(t *testing.T) {
 	}
 }
 
-// TestNotifyWorkersWiring runs the notify workers against a real notifier
-// and store without starting the queue.
 func TestEOLRefresh(t *testing.T) {
 	ctx := t.Context()
 	var fail bool
@@ -427,6 +425,8 @@ func TestEOLRefresh(t *testing.T) {
 	}
 }
 
+// TestNotifyWorkersWiring runs the notify workers against a real notifier
+// and store without starting the queue.
 func TestNotifyWorkersWiring(t *testing.T) {
 	var calls int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

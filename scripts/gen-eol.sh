@@ -16,7 +16,6 @@ docker run --rm curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79f
     --fail-early -fsS --max-time 20 --max-filesize 16777216 "$@" >"$raw"
 
 # Raspberry Pi OS follows Debian LTS (https://www.raspberrypi.com/for-industry/software-support/).
-# SLES 12 and 15 end with their final service packs (https://www.suse.com/lifecycle/).
 docker run --rm -i ghcr.io/jqlang/jq:1.8.1@sha256:4f34c6d23f4b1372ac789752cc955dc67c2ae177eb1b5860b75cdc5091ce6f91 \
     -ers --argjson expected "$#" '
     if length != $expected or any(.[]; (.result.releases | length) == 0)
@@ -27,7 +26,6 @@ docker run --rm -i ghcr.io/jqlang/jq:1.8.1@sha256:4f34c6d23f4b1372ac789752cc955d
     | .centos += [."centos-stream"[] | select(.name == "9")]
     | del(."centos-stream")
     | .raspbian = [.debian[] | select(.name | test("^(10|11|12|13)$")) | .latest = null]
-    | .sles += [.sles[] | select(.name == "12.5" or .name == "15.7") | .name |= split(".")[0]]
     | "{\n  \"generated_at\": \"\(now | strftime("%Y-%m-%dT00:00:00Z"))\",\n  \"products\": {\n" +
       (to_entries | map("    \(.key | tojson): [\n" +
         (.value | map("      " + tojson) | join(",\n")) + "\n    ]") | join(",\n")) +

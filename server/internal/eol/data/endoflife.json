@@ -244,9 +244,7 @@
       {"name":"11.0","isEol":true,"eolFrom":"2010-12-31","eoasFrom":null,"isLts":false,"latest":null},
       {"name":"10.2","isEol":true,"eolFrom":"2010-04-11","eoasFrom":null,"isLts":false,"latest":null},
       {"name":"10.1","isEol":true,"eolFrom":"2008-11-30","eoasFrom":null,"isLts":false,"latest":null},
-      {"name":"10.0","isEol":true,"eolFrom":"2007-12-31","eoasFrom":null,"isLts":false,"latest":null},
-      {"name":"15","isEol":false,"eolFrom":"2031-07-31","eoasFrom":null,"isLts":false,"latest":null},
-      {"name":"12","isEol":true,"eolFrom":"2024-10-31","eoasFrom":null,"isLts":false,"latest":null}
+      {"name":"10.0","isEol":true,"eolFrom":"2007-12-31","eoasFrom":null,"isLts":false,"latest":null}
     ],
     "oracle-linux": [
       {"name":"10","isEol":false,"eolFrom":"2035-06-30","eoasFrom":null,"isLts":false,"latest":{"name":"10.1"}},

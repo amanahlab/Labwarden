@@ -45,9 +45,18 @@ func TestEvaluate(t *testing.T) {
 }
 
 func TestNormalize(t *testing.T) {
+	embedded, err := Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := make(map[string]Cycle, len(embedded))
+	for _, c := range embedded {
+		have[c.Product+"|"+c.Cycle] = c
+	}
 	for _, tc := range []struct{ distro, host, product, cycle string }{
 		{"debian:12", "Debian GNU/Linux 12 (bookworm)", "debian", "12"},
 		{"debian:12.5", "Debian 12", "debian", "12"},
+		{"debian:3.1", "Debian GNU/Linux 3.1", "debian", "3.1"},
 		{"ubuntu:22.04", "Ubuntu 22.04 LTS", "ubuntu", "22.04"},
 		{"ubuntu 24.04.1", "Ubuntu 24.04.1 LTS", "ubuntu", "24.04"},
 		{"alpine:3.18.4", "Alpine Linux v3.18", "alpine-linux", "3.18"},
@@ -62,6 +71,7 @@ func TestNormalize(t *testing.T) {
 		{"centos:7", "CentOS Linux 7 (Core)", "centos", "7"},
 		{"centos:9", "CentOS Stream 9", "centos", "9"},
 		{"amzn:2", "Amazon Linux 2", "amazon-linux", "2"},
+		{"amzn:2018.03", "Amazon Linux 2018.03", "amazon-linux", "2018.03"},
 		{"amazonlinux 2023", "Amazon Linux 2023", "amazon-linux", "2023"},
 		{"amzn:2023", "Amazon Linux 2023", "amazon-linux", "2023"},
 		{"opensuse-leap:15.5", "openSUSE Leap 15.5", "opensuse", "15.5"},
@@ -79,9 +89,17 @@ func TestNormalize(t *testing.T) {
 	} {
 		if p, c := NormalizeDistro(tc.distro); p != tc.product || c != tc.cycle {
 			t.Errorf("distro %q: got %q %q, want %q %q", tc.distro, p, c, tc.product, tc.cycle)
+		} else if p != "" {
+			if _, ok := have[p+"|"+c]; !ok {
+				t.Errorf("distro %q normalized to %s|%s, missing from embedded snapshot", tc.distro, p, c)
+			}
 		}
 		if p, c := NormalizeHostOS(tc.host); p != tc.product || c != tc.cycle {
 			t.Errorf("OS %q: got %q %q, want %q %q", tc.host, p, c, tc.product, tc.cycle)
+		} else if p != "" {
+			if _, ok := have[p+"|"+c]; !ok {
+				t.Errorf("OS %q normalized to %s|%s, missing from embedded snapshot", tc.host, p, c)
+			}
 		}
 	}
 }

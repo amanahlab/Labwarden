@@ -122,6 +122,14 @@ func normalizeVersion(product, version string) (string, string) {
 		if !dotted {
 			return product, major + ".0"
 		}
+	case "amazon-linux":
+		if !dotted || len(major) != 4 || !strings.HasPrefix(major, "201") {
+			return product, major
+		}
+	case "debian":
+		if !dotted || (major != "1" && major != "2" && major != "3") {
+			return product, major
+		}
 	default:
 		return product, major
 	}

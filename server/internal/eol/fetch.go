@@ -158,15 +158,10 @@ func (f *Fetcher) Fetch(ctx context.Context) ([]Cycle, error) {
 		}
 		all = append(all, rows...)
 		for _, c := range rows {
-			switch {
-			case p == "debian" && (c.Cycle == "10" || c.Cycle == "11" || c.Cycle == "12" || c.Cycle == "13"):
+			if p == "debian" && (c.Cycle == "10" || c.Cycle == "11" || c.Cycle == "12" || c.Cycle == "13") {
 				c.Product, c.Latest = "raspbian", ""
-			case p == "sles" && (c.Cycle == "12.5" || c.Cycle == "15.7"):
-				c.Cycle = c.Cycle[:2]
-			default:
-				continue
+				all = append(all, c)
 			}
-			all = append(all, c)
 		}
 	}
 	return all, nil

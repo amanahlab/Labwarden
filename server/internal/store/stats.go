@@ -126,7 +126,7 @@ func (s *Store) Summary(ctx context.Context) (*Summary, error) {
 	}
 	rows.Close()
 
-	hosts, err := s.ListHosts(ctx, HostFilter{}, Page{Page: 1, Size: 8, Sort: "score", Order: "desc"})
+	hosts, err := s.listHosts(ctx, HostFilter{}, Page{Page: 1, Size: 8, Sort: "score", Order: "desc"}, false)
 	if err != nil {
 		return nil, err
 	}

@@ -1974,3 +1974,28 @@ func TestFindingsFilterByPkgVersion(t *testing.T) {
 		t.Fatalf("version 3.0.1 findings: %+v, %v", f3, err)
 	}
 }
+
+func TestDigestSummaryFallbackWhenEOLUnavailable(t *testing.T) {
+	ctx := context.Background()
+	st := openTest(t)
+	res, err := st.IngestReport(ctx, IngestMeta{Host: "vm-eol-err", Kind: "vm", Target: "/"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.w.ExecContext(ctx, `DROP TABLE eol_cycles`); err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.DigestSummary(ctx, 1)
+	if err != nil {
+		t.Fatalf("DigestSummary should degrade gracefully when EOL fails: %v", err)
+	}
+	if !d.EOLUnavailable {
+		t.Fatal("expected EOLUnavailable=true when eol_cycles lookup fails")
+	}
+	if d.OpenCritical == 0 && d.OpenHigh == 0 {
+		t.Fatalf("expected core vulnerability counts preserved, got %+v", d)
+	}
+	if _, err := st.GetHost(ctx, res.HostID); err == nil {
+		t.Fatal("GetHost should propagate EOL lookup error")
+	}
+}
