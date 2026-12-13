@@ -1325,3 +1325,40 @@ func TestMetricsBearerWhenDashboardAuthDisabled(t *testing.T) {
 		resp.Body.Close()
 	}
 }
+
+func TestExportSBOMAbortsOnCapExceeded(t *testing.T) {
+	sb, err := sboms.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stored SBOM exceeds 4 * MaxReportMB (4 MiB for MaxReportMB=1).
+	big := strings.Repeat("a", 5<<20)
+	sha, sz, err := sb.Put(strings.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, st := newTestServerWith(t, func(c *Config) {
+		c.SBOMs = sb
+		c.MaxReportMB = 1
+	})
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.IngestReport(context.Background(), store.IngestMeta{Host: "vm-big", Kind: "vm", Target: "/", RunID: "r1", Source: "agent"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTargetSBOM(context.Background(), res.TargetID, sha, sz, store.IngestMeta{Host: "vm-big", Target: "/"}); err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+	resp, err := c.Get(fmt.Sprintf("%s/api/v1/targets/%d/sbom", ts.URL, res.TargetID))
+	if err != nil {
+		return // transport abort before headers is also acceptable
+	}
+	defer resp.Body.Close()
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("expected aborted HTTP transfer on oversized SBOM, got clean EOF")
+	}
+}

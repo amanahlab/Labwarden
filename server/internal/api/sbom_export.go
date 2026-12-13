@@ -49,9 +49,10 @@ func (s *Server) exportSBOM(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	if _, err := io.Copy(w, rc); err != nil {
-		// Headers are already sent: the client cancelled mid-stream or the
-		// decompression cap (ErrTooLarge) cut the body short.
+		// Headers are already sent: abort the HTTP stream so the client sees a
+		// failed transfer instead of a clean EOF on a truncated JSON body.
 		s.log.Warn("sbom export interrupted", "path", r.URL.Path, "err", err)
+		panic(http.ErrAbortHandler)
 	}
 }
 
