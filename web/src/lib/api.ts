@@ -248,6 +248,7 @@ export interface TargetRow extends Counts {
   first_seen: string
   last_scanned: string
   retired_at: string
+  has_sbom?: boolean
 }
 
 export interface GroupRow extends Counts {

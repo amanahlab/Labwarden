@@ -3,6 +3,8 @@ package sboms
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +34,68 @@ func TestPutExtractRoundTrip(t *testing.T) {
 	got, _ := os.ReadFile(path)
 	if string(got) != body {
 		t.Fatalf("extracted %q", got)
+	}
+}
+
+func TestPutOpenRoundTrip(t *testing.T) {
+	f, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"artifacts":[],"source":{"type":"image"}}`
+	sha, _, err := f.Put(strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := f.Open(sha, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != body {
+		t.Fatalf("open returned %q", got)
+	}
+}
+
+func TestOpenRejectsBadIDAndMissingFile(t *testing.T) {
+	f, _ := New(t.TempDir())
+	if _, err := f.Open("../../etc/passwd", 0); err == nil {
+		t.Fatal("accepted a path as sbom id")
+	}
+	missing := strings.Repeat("a", 64)
+	if _, err := f.Open(missing, 0); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file: err %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestOpenFailsOverTheLimit(t *testing.T) {
+	f, _ := New(t.TempDir())
+	body := `{"artifacts":[],"source":{"type":"image"}}`
+	sha, size, err := f.Put(strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Just under the limit reads fine; past it fails instead of truncating.
+	for _, max := range []int64{size, size - 1} {
+		rc, err := f.Open(sha, max)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, rerr := io.ReadAll(rc)
+		rc.Close()
+		if max == size {
+			if rerr != nil || string(got) != body {
+				t.Fatalf("at the limit: %q, %v", got, rerr)
+			}
+		} else if !errors.Is(rerr, ErrTooLarge) {
+			t.Fatalf("over the limit: err %v, want ErrTooLarge", rerr)
+		}
 	}
 }
 

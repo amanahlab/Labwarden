@@ -23,6 +23,7 @@ import (
 
 	"github.com/amanahlab/labwarden/server/internal/jobs"
 	"github.com/amanahlab/labwarden/server/internal/notify"
+	"github.com/amanahlab/labwarden/server/internal/sboms"
 	"github.com/amanahlab/labwarden/server/internal/scanner"
 	"github.com/amanahlab/labwarden/server/internal/store"
 )
@@ -47,6 +48,9 @@ type Config struct {
 	// (LABWARDEN_METRICS_TOKEN). A vxr_ api token also works. It is never
 	// logged or sent in a response.
 	MetricsToken string
+	// SBOMs backs the raw SBOM download (GET /targets/{id}/sbom); nil answers
+	// 404 for every target.
+	SBOMs *sboms.Files
 }
 
 type Server struct {
@@ -156,6 +160,9 @@ func (s *Server) Handler() http.Handler {
 			r.Delete("/hosts/{id}", s.deleteHost)
 			r.Delete("/hosts/{id}/credential", s.resetCredential)
 			r.Post("/images/check", s.checkImages)
+			// A raw SBOM is a target's full package inventory: session only,
+			// never a read-only vxr_ token.
+			r.Get("/targets/{id}/sbom", s.exportSBOM)
 			r.Get("/events", s.listEvents)
 			r.Get("/tokens", s.listTokens)
 			r.Post("/tokens", s.createToken)

@@ -204,6 +204,7 @@ type TargetRow struct {
 	FirstSeen   string `json:"first_seen"`
 	LastScanned string `json:"last_scanned"`
 	RetiredAt   string `json:"retired_at"`
+	HasSBOM     bool   `json:"has_sbom"`
 	Counts
 }
 
@@ -211,8 +212,9 @@ func (s *Store) HostTargets(ctx context.Context, hostID int64) ([]TargetRow, err
 	rows, err := s.r.QueryContext(ctx, `SELECT t.id, t.name, t.type, t.distro, t.first_seen, t.last_scanned, COALESCE(t.retired_at,''),
 		COALESCE(SUM(cf.severity='Critical'),0), COALESCE(SUM(cf.severity='High'),0), COALESCE(SUM(cf.severity='Medium'),0),
 		COALESCE(SUM(cf.severity='Low'),0), COALESCE(SUM(cf.severity='Negligible'),0), COALESCE(SUM(cf.severity='Unknown'),0),
-		COUNT(cf.id), COALESCE(SUM(cf.fix_state='fixed'),0)
+		COUNT(cf.id), COALESCE(SUM(cf.fix_state='fixed'),0), ts.target_id IS NOT NULL
 		FROM targets t LEFT JOIN current_findings cf ON cf.target_id = t.id AND cf.status IN ('open','acknowledged')
+		LEFT JOIN target_sboms ts ON ts.target_id = t.id
 		WHERE t.host_id=? GROUP BY t.id ORDER BY t.retired_at IS NOT NULL, t.name`, hostID)
 	if err != nil {
 		return nil, err
@@ -222,7 +224,7 @@ func (s *Store) HostTargets(ctx context.Context, hostID int64) ([]TargetRow, err
 	for rows.Next() {
 		var r TargetRow
 		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.Distro, &r.FirstSeen, &r.LastScanned, &r.RetiredAt,
-			&r.Critical, &r.High, &r.Medium, &r.Low, &r.Negligible, &r.Unknown, &r.Total, &r.Fixable); err != nil {
+			&r.Critical, &r.High, &r.Medium, &r.Low, &r.Negligible, &r.Unknown, &r.Total, &r.Fixable, &r.HasSBOM); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

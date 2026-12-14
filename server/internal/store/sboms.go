@@ -10,14 +10,26 @@ import (
 // SetTargetSBOM records sha as the latest SBOM of a target, with the
 // metadata to re-ingest it with.
 func (s *Store) SetTargetSBOM(ctx context.Context, targetID int64, sha string, size int64, m IngestMeta) error {
+	return upsertTargetSBOM(ctx, s.w, targetID, sha, size, m, now())
+}
+
+func upsertTargetSBOMTx(ctx context.Context, tx *sql.Tx, targetID int64, sha string, size int64, m IngestMeta, ts string) error {
+	return upsertTargetSBOM(ctx, tx, targetID, sha, size, m, ts)
+}
+
+type sqlExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func upsertTargetSBOM(ctx context.Context, ex sqlExecer, targetID int64, sha string, size int64, m IngestMeta, ts string) error {
 	meta, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	_, err = s.w.ExecContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
+	_, err = ex.ExecContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
 		VALUES(?,?,?,?,?) ON CONFLICT(target_id) DO UPDATE SET
 		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at`,
-		targetID, sha, size, string(meta), now())
+		targetID, sha, size, string(meta), ts)
 	return err
 }
 
@@ -32,6 +44,37 @@ func (s *Store) TargetSBOM(ctx context.Context, targetID int64) (sha string, m I
 		return "", m, err
 	}
 	return sha, m, json.Unmarshal([]byte(meta), &m)
+}
+
+// TargetSBOMInfo is what the SBOM download endpoint needs: who the target
+// belongs to, whether it is retired, and the SHA-256 of its stored SBOM
+// ("" when none is stored).
+type TargetSBOMInfo struct {
+	HostName   string
+	TargetName string
+	SHA256     string
+	Retired    bool
+}
+
+// TargetSBOMExport looks up a target for the SBOM download. It returns
+// ErrNotFound when the target does not exist; a target without a stored
+// SBOM answers with SHA256 == "".
+func (s *Store) TargetSBOMExport(ctx context.Context, targetID int64) (*TargetSBOMInfo, error) {
+	var info TargetSBOMInfo
+	var sha, retired sql.NullString
+	err := s.r.QueryRowContext(ctx, `SELECT h.name, t.name, ts.sha256, t.retired_at
+		FROM targets t JOIN hosts h ON h.id = t.host_id
+		LEFT JOIN target_sboms ts ON ts.target_id = t.id
+		WHERE t.id = ?`, targetID).Scan(&info.HostName, &info.TargetName, &sha, &retired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	info.SHA256 = sha.String
+	info.Retired = retired.Valid
+	return &info, nil
 }
 
 // LiveSBOMTargets lists targets that are not retired and have an SBOM.
