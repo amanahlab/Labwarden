@@ -41,7 +41,7 @@ import {
 } from "react-icons/lu"
 import { Tooltip } from "@/components/ui/tooltip"
 import { BRAND, SEVERITY_COLORS } from "@/theme"
-import type { Counts, HostStatus, Severity, TriageStatus } from "@/lib/api"
+import type { Counts, EOLInfo, HostStatus, Severity, TriageStatus } from "@/lib/api"
 import { num, statusLabel } from "@/lib/format"
 
 // The page's one-line description and its actions. The title itself is in the
@@ -257,6 +257,34 @@ export function HostStatusBadge({ status }: { status: HostStatus }) {
       <Badge colorPalette={s.palette} variant="subtle" size="sm" gap="1">
         {s.icon}
         {s.label}
+      </Badge>
+    </Tooltip>
+  )
+}
+
+export function EolBadge({ eol }: { eol?: EOLInfo }) {
+  if (!eol || eol.state === "ok") return null
+  const name = [eol.product, eol.cycle].filter(Boolean).join(" ")
+  if (eol.state === "eol") {
+    const tip = eol.eol_from
+      ? `${name ? `${name} reached` : "Reached"} end of life on ${eol.eol_from}`
+      : `${name ? `${name} has reached` : "Reached"} end of life`
+    return (
+      <Tooltip content={tip}>
+        <Badge colorPalette="red" variant="subtle" size="sm" whiteSpace="nowrap">
+          End of life
+        </Badge>
+      </Tooltip>
+    )
+  }
+  const label = eol.days_left !== undefined ? `EOL in ${eol.days_left}d` : "EOL soon"
+  const tip = eol.eol_from
+    ? `${name ? `${name} reaches` : "Reaches"} end of life on ${eol.eol_from}`
+    : `${name ? `${name} is` : "OS is"} approaching end of life`
+  return (
+    <Tooltip content={tip}>
+      <Badge colorPalette="yellow" variant="subtle" size="sm" whiteSpace="nowrap">
+        {label}
       </Badge>
     </Tooltip>
   )

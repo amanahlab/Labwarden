@@ -18,6 +18,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/amanahlab/labwarden/server/internal/eol"
 	"github.com/amanahlab/labwarden/server/internal/grype"
 	"github.com/amanahlab/labwarden/server/internal/notify"
 	"github.com/amanahlab/labwarden/server/internal/sboms"
@@ -385,6 +386,42 @@ func TestRematchUsesTheStoredSBOMAndLeavesTheHostAlone(t *testing.T) {
 	})
 	if after := host(); after.LastSeen != before.LastSeen {
 		t.Fatalf("re-match moved last_seen from %s to %s", before.LastSeen, after.LastSeen)
+	}
+}
+
+func TestEOLRefresh(t *testing.T) {
+	ctx := t.Context()
+	var fail bool
+	q, st := setup(t, true, func(c *Config) {
+		c.FetchEOL = func(context.Context) ([]eol.Cycle, error) {
+			if fail {
+				return nil, errors.New("feed unavailable")
+			}
+			return []eol.Cycle{{Product: "debian", Cycle: "12", FetchedAt: "2026-12-12T14:00:00Z"}}, nil
+		}
+	})
+	if !q.EOLCheckEnabled() || (EOLUpdateArgs{}).InsertOpts().Queue != QueueDB {
+		t.Fatal("EOL job not configured on DB queue")
+	}
+	w := &eolUpdateWorker{q: q}
+	if err := w.Work(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	fail = true
+	if err := w.Work(ctx, nil); err == nil {
+		t.Fatal("expected failed refresh")
+	}
+	events, err := st.ListEvents(ctx, store.EventFilter{Level: []string{"warn"}, Q: "EOL refresh"}, store.Page{})
+	if err != nil || events.Total != 1 {
+		t.Fatalf("warnings: %+v, %v", events, err)
+	}
+	q.cfg.FetchEOL = nil
+	if err := w.Work(ctx, nil); err != nil {
+		t.Fatalf("disabled worker: %v", err)
+	}
+	m, fetched, n, err := st.EOLCycleMap(ctx)
+	if err != nil || n != 1 || fetched != "2026-12-12T14:00:00Z" || m["debian|12"].Cycle != "12" {
+		t.Fatalf("lost good cache: %+v, %v", m, err)
 	}
 }
 

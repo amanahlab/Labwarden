@@ -47,6 +47,32 @@ function StatusBanner({ s }: { s: Summary }) {
     ),
     `${plural(s.scans_24h, "scan", "scans")} in 24 h`,
   ]
+  const eolHosts = s.eol_hosts ?? 0
+  const eolTargets = s.eol_targets ?? 0
+  if (eolHosts > 0 || eolTargets > 0) {
+    const parts = [
+      eolHosts > 0 ? plural(eolHosts, "host", "hosts") : "",
+      eolTargets > 0 ? plural(eolTargets, "target", "targets") : "",
+    ].filter(Boolean)
+    facts.push(
+      <CLink asChild color="fg.muted" variant="underline" _hover={{ color: "fg" }}>
+        <Link to="/hosts?eol=eol">{parts.join(" and ")} past end of life</Link>
+      </CLink>,
+    )
+  }
+  const eolSoonHosts = s.eol_approaching_hosts ?? 0
+  const eolSoonTargets = s.eol_approaching_targets ?? 0
+  if (eolSoonHosts > 0 || eolSoonTargets > 0) {
+    const parts = [
+      eolSoonHosts > 0 ? plural(eolSoonHosts, "host", "hosts") : "",
+      eolSoonTargets > 0 ? plural(eolSoonTargets, "target", "targets") : "",
+    ].filter(Boolean)
+    facts.push(
+      <CLink asChild color="fg.muted" variant="underline" _hover={{ color: "fg" }}>
+        <Link to="/hosts?eol=approaching">{parts.join(" and ")} approaching end of life</Link>
+      </CLink>,
+    )
+  }
   return (
     <Flex align={{ base: "start", md: "center" }} justify="space-between" gap="4" mb="6" direction={{ base: "column", md: "row" }}>
       <Box minW="0">

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amanahlab/labwarden/server/internal/eol"
 	"github.com/amanahlab/labwarden/server/internal/grype"
 	"github.com/amanahlab/labwarden/server/internal/registry"
 	"github.com/amanahlab/labwarden/server/internal/store"
@@ -387,6 +388,28 @@ func TestDBFailureAlertsOnceUntilCleared(t *testing.T) {
 	n2, _ := setup(t, Config{URL: ts.URL, MinSeverity: "Critical"})
 	n2.AlertDBFailure(ctx, "x")
 	want(t, h, 0)
+}
+
+func TestDigestEOLLine(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Digest: "weekly"})
+	ctx := t.Context()
+	ingest(t, st, store.IngestMeta{Host: "vm", Kind: "vm", OS: "Debian GNU/Linux 10"}, report(t))
+	if err := n.SendDigest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, b := wait(t, h); strings.Contains(string(b), "EOL") {
+		t.Fatal("digest includes an EOL line with no expired releases")
+	}
+	if err := st.SeedEOLCycles(ctx, []eol.Cycle{{Product: "debian", Cycle: "10", EOLFrom: "2024-06-30"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.SendDigest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, b := wait(t, h); !strings.Contains(string(b), "EOL") {
+		t.Fatal("digest missing expired VM")
+	}
 }
 
 func TestDigestSends(t *testing.T) {
