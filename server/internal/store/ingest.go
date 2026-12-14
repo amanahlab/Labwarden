@@ -47,7 +47,8 @@ type IngestResult struct {
 	Findings   int    `json:"findings"`
 	New        int    `json:"new"`
 	Fixed      int    `json:"fixed"`
-	Superseded bool   `json:"-"`
+	Superseded        bool `json:"-"`
+	NeedsPackageIndex bool `json:"-"`
 	// NewFindings lists findings absent from the previous scan of the target
 	// (every finding on a first scan). Used for notifications.
 	NewFindings []NewFinding `json:"-"`
@@ -278,10 +279,12 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		targetID, targetID); err != nil {
 		return nil, err
 	}
+	var needsPackageIndex bool
 	if !m.Rematch && m.SBOMSHA != "" {
 		sm := m
 		sm.Target = targetName
-		if err := upsertTargetSBOMTx(ctx, tx, targetID, m.SBOMSHA, m.SBOMSize, sm, ts); err != nil {
+		needsPackageIndex, err = upsertTargetSBOMTx(ctx, tx, targetID, m.SBOMSHA, m.SBOMSize, sm, ts)
+		if err != nil {
 			return nil, fmt.Errorf("record target sbom: %w", err)
 		}
 	}
@@ -292,7 +295,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		return nil, err
 	}
 	res := &IngestResult{HostID: hostID, TargetID: targetID, ScanID: scanID, Target: targetName,
-		Findings: len(findings), New: newCount, Fixed: fixedCount, NewFindings: fresh}
+		Findings: len(findings), New: newCount, Fixed: fixedCount, NeedsPackageIndex: needsPackageIndex, NewFindings: fresh}
 	if s.onIngest != nil {
 		s.onIngest(m, res)
 	}
@@ -343,7 +346,7 @@ func (s *Store) Heartbeat(ctx context.Context, m IngestMeta) (int64, error) {
 
 // CompleteRun marks the end of an agent run. Targets the agent no longer
 // reports (removed containers, deleted images) are retired so they stop
-// counting. An empty target list retires nothing.
+// counting. A nil list retires nothing; an empty list retires every target.
 func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, targets []string) (retired int64, err error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
@@ -372,6 +375,16 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
+			// Forget the indexed SHA too: the same SBOM must be indexed again
+			// if the target comes back after its package rows are gone.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM target_packages WHERE target_id IN
+				(SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
+				return 0, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
+				WHERE target_id IN (SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
+				return 0, err
+			}
 			// Containers still running under a retired target's image lose
 			// their findings link.
 			if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL

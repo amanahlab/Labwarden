@@ -8,6 +8,7 @@ import {
   LuGauge,
   LuLogOut,
   LuMenu,
+  LuPackage,
   LuPanelLeftClose,
   LuPanelLeftOpen,
   LuPlus,
@@ -34,6 +35,7 @@ const NAV_FINDINGS: NavEntry[] = [
   { to: "/vulnerabilities", label: "Vulnerabilities", icon: LuShieldAlert },
   { to: "/hosts", label: "Hosts", icon: LuServer },
   { to: "/images", label: "Images", icon: LuContainer },
+  { to: "/inventory", label: "Inventory", icon: LuPackage },
 ]
 const NAV_ACTIVITY: NavEntry[] = [
   { to: "/scans", label: "Scans", icon: LuActivity },

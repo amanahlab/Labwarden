@@ -5,6 +5,7 @@
 //
 // Queues:
 //   - scan: grype work, MaxWorkers bounds concurrent grype processes
+//   - index: one stored SBOM at a time, independent of scan admission
 //   - db:   vulnerability DB updates, one worker so there is never a second download
 //   - maintenance: quick bookkeeping such as queueing due central targets
 //   - registry: upstream checks of running images, one at a time to stay
@@ -35,6 +36,7 @@ import (
 
 const (
 	QueueScan     = "scan"
+	QueueIndex    = "index"
 	QueueDB       = "db"
 	QueueMaint    = "maintenance"
 	QueueRegistry = "registry"
@@ -69,7 +71,8 @@ type Config struct {
 	Scheduler    bool         // queue due central targets every minute
 	DBUpdateAt   string       // daily "HH:MM" in the server's time zone (TZ) to check for a new vulnerability DB
 	SBOMs        *sboms.Files // uploaded SBOMs
-	MaxQueued    int          // SubmitSBOM refuses work beyond this backlog
+	MaxQueued    int          // SubmitSBOM refuses work beyond this scan backlog
+	MaxReportMB  int64        // indexing uses the same decompressed limit as uploads
 	MinFreeBytes uint64       // SubmitSBOM refuses uploads when the SBOM disk has less free
 
 	ImageChecker    ImageChecker  // nil turns image update checks off
@@ -127,6 +130,8 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 	river.AddWorker(workers, &sbomGCWorker{q: q})
 	river.AddWorker(workers, &scheduleWorker{q: q})
 	river.AddWorker(workers, &matchSBOMWorker{q: q})
+	river.AddWorker(workers, &indexPackagesWorker{q: q})
+	river.AddWorker(workers, &packageBackfillWorker{q: q})
 	river.AddWorker(workers, &imageCheckWorker{q: q})
 	river.AddWorker(workers, &imageCheckAllWorker{q: q})
 	river.AddWorker(workers, &notifyFlushWorker{q: q})
@@ -140,6 +145,9 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 		river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour),
 			func() (river.JobArgs, *river.InsertOpts) { return SBOMGCArgs{}, nil },
 			&river.PeriodicJobOpts{ID: "sbom_gc", RunOnStart: true}),
+		river.NewPeriodicJob(river.PeriodicInterval(5*time.Minute),
+			func() (river.JobArgs, *river.InsertOpts) { return PackageBackfillArgs{}, nil },
+			&river.PeriodicJobOpts{ID: "package_backfill", RunOnStart: true}),
 	}
 	if cfg.Scheduler {
 		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(time.Minute),
@@ -182,6 +190,7 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 		Logger: log.With("component", "jobs"),
 		Queues: map[string]river.QueueConfig{
 			QueueScan:     {MaxWorkers: max(cfg.ScanWorkers, 1), FetchPollInterval: pollInterval},
+			QueueIndex:    {MaxWorkers: 1, FetchPollInterval: time.Second},
 			QueueDB:       {MaxWorkers: 1, FetchPollInterval: time.Second},
 			QueueMaint:    {MaxWorkers: 1, FetchPollInterval: time.Second},
 			QueueRegistry: {MaxWorkers: 1, FetchPollInterval: time.Second},
@@ -293,12 +302,13 @@ func (q *Queue) SubmitSBOM(ctx context.Context, m store.IngestMeta, r io.Reader)
 		return 0, errors.New("sbom storage is not configured")
 	}
 	if q.cfg.MaxQueued > 0 {
-		s, err := q.Stats(ctx)
-		if err != nil {
+		var queued int
+		if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job
+			WHERE queue=? AND state IN ('available','scheduled','retryable','pending')`, QueueScan).Scan(&queued); err != nil {
 			return 0, err
 		}
-		if s.Queued >= q.cfg.MaxQueued {
-			return 0, fmt.Errorf("%w: %d jobs queued", ErrBusy, s.Queued)
+		if queued >= q.cfg.MaxQueued {
+			return 0, fmt.Errorf("%w: %d jobs queued", ErrBusy, queued)
 		}
 	}
 	if free, err := q.sboms.Free(); err == nil && free < q.cfg.MinFreeBytes {

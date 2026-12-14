@@ -505,7 +505,7 @@ export function LoadingRows({ cols, rows = 6 }: { cols: number; rows?: number })
   )
 }
 
-export function Mono({ children, ...rest }: { children: ReactNode; color?: string; truncate?: boolean; maxW?: string }) {
+export function Mono({ children, ...rest }: { children: ReactNode; color?: string; fontWeight?: string; truncate?: boolean; maxW?: string }) {
   return (
     <Text as="span" fontFamily="mono" textStyle="xs" {...rest}>
       {children}

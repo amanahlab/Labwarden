@@ -41,13 +41,14 @@ async function main() {
     ["exceptions", "/vulnerabilities?view=triaged"],
     ["hosts", "/hosts"],
     ["images", "/images"],
+    ["inventory", "/inventory"],
     ["scans", "/scans"],
     ["logs", "/logs"],
     ["settings", "/settings"],
     ["add-host", "/hosts?sheet=add-host"],
     ["add-image", "/settings?sheet=add-image"],
   ]
-  if (host) routes.push(["host", `/hosts/${host.id}`], ["host-edit", `/hosts/${host.id}?sheet=edit`])
+  if (host) routes.push(["host", `/hosts/${host.id}`], ["host-targets", `/hosts/${host.id}?tab=targets`], ["host-edit", `/hosts/${host.id}?sheet=edit`])
   if (dockerHost) routes.push(["host-images", `/hosts/${dockerHost.id}?tab=images`])
   if (vuln) routes.push(["vulnerability", `/vulnerabilities/${encodeURIComponent(vuln.id)}`], ["triage", `/vulnerabilities/${encodeURIComponent(vuln.id)}?sheet=triage`])
   if (scan) routes.push(["scan-diff", `/scans?sheet=diff&scan=${scan.id}`])

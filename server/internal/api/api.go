@@ -137,6 +137,8 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/findings/by-host", s.listVulnHosts)
 			r.Get("/findings/by-location", s.listVulnLocations)
 			r.Get("/findings/by-package", s.listVulnPackages)
+			r.Get("/packages", s.listPackages)
+			r.Get("/packages/ecosystems", s.packageEcosystems)
 			r.Get("/hosts", s.listHosts)
 			r.Get("/hosts/{id}", s.getHost)
 			r.Get("/images", s.listImages)
@@ -160,8 +162,7 @@ func (s *Server) Handler() http.Handler {
 			r.Delete("/hosts/{id}", s.deleteHost)
 			r.Delete("/hosts/{id}/credential", s.resetCredential)
 			r.Post("/images/check", s.checkImages)
-			// A raw SBOM is a target's full package inventory: session only,
-			// never a read-only vxr_ token.
+			// Raw SBOMs include metadata beyond the inventory: session only.
 			r.Get("/targets/{id}/sbom", s.exportSBOM)
 			r.Get("/events", s.listEvents)
 			r.Get("/tokens", s.listTokens)

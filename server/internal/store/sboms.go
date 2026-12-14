@@ -10,27 +10,34 @@ import (
 // SetTargetSBOM records sha as the latest SBOM of a target, with the
 // metadata to re-ingest it with.
 func (s *Store) SetTargetSBOM(ctx context.Context, targetID int64, sha string, size int64, m IngestMeta) error {
-	return upsertTargetSBOM(ctx, s.w, targetID, sha, size, m, now())
+	_, err := upsertTargetSBOM(ctx, s.w, targetID, sha, size, m, now())
+	return err
 }
 
-func upsertTargetSBOMTx(ctx context.Context, tx *sql.Tx, targetID int64, sha string, size int64, m IngestMeta, ts string) error {
+func upsertTargetSBOMTx(ctx context.Context, tx *sql.Tx, targetID int64, sha string, size int64, m IngestMeta, ts string) (bool, error) {
 	return upsertTargetSBOM(ctx, tx, targetID, sha, size, m, ts)
 }
 
-type sqlExecer interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
+type sqlQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func upsertTargetSBOM(ctx context.Context, ex sqlExecer, targetID int64, sha string, size int64, m IngestMeta, ts string) error {
+func upsertTargetSBOM(ctx context.Context, q sqlQueryer, targetID int64, sha string, size int64, m IngestMeta, ts string) (bool, error) {
 	meta, err := json.Marshal(m)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = ex.ExecContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
+	var needsIndex bool
+	err = q.QueryRowContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
 		VALUES(?,?,?,?,?) ON CONFLICT(target_id) DO UPDATE SET
-		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at`,
-		targetID, sha, size, string(meta), ts)
-	return err
+		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at,
+		  pkgs_status=CASE WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
+		    THEN 'indexed' ELSE 'pending' END,
+		  pkgs_error=CASE WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
+		    THEN target_sboms.pkgs_error ELSE '' END
+		RETURNING pkgs_status <> 'indexed' OR pkgs_sha <> sha256`,
+		targetID, sha, size, string(meta), ts).Scan(&needsIndex)
+	return needsIndex, err
 }
 
 // TargetSBOM returns the latest SBOM of a target and its metadata.

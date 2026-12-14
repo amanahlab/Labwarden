@@ -30,9 +30,10 @@ func findingFilter(r *http.Request) store.FindingFilter {
 		VulnID:   q.Get("vuln_id"),
 		Location: q.Get("location"),
 		Group:    q.Get("group"),
-		PkgType:  q.Get("pkg_type"),
-		PkgName:  strings.TrimSpace(q.Get("pkg_name")),
-		NewDays:  newDays,
+		PkgType:    q.Get("pkg_type"),
+		PkgName:    strings.TrimSpace(q.Get("pkg_name")),
+		PkgVersion: strings.TrimSpace(q.Get("pkg_version")),
+		NewDays:    newDays,
 		KEV:      q.Get("kev") == "true",
 		Status:   q.Get("status"),
 	}
@@ -255,6 +256,29 @@ func (s *Server) listVulnLocations(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listVulnPackages(w http.ResponseWriter, r *http.Request) {
 	out, err := s.st.ListVulnPackages(r.Context(), findingFilter(r), pageFrom(r))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) listPackages(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	out, err := s.st.ListPackages(r.Context(), store.PackageFilter{
+		Q: strings.TrimSpace(q.Get("q")), Name: q.Get("name"), Version: q.Get("version"),
+		PkgType: q.Get("pkg_type"), Group: q.Get("group"), HostID: qInt64(r, "host_id"),
+		TargetID: qInt64(r, "target_id"), Vulnerable: q.Get("vulnerable") == "true",
+	}, pageFrom(r))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) packageEcosystems(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.PackageEcosystems(r.Context())
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

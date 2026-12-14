@@ -196,6 +196,7 @@ func run(log *slog.Logger) error {
 		DBUpdateAt:   env("LABWARDEN_DB_UPDATE_AT", "03:00"),
 		SBOMs:        sb,
 		MaxQueued:    maxQueued,
+		MaxReportMB:  maxMB,
 		MinFreeBytes: 1 << 30,
 
 		ImageChecker:    checker,
@@ -206,6 +207,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	sc.OnSBOMStored(q.EnqueueIndexPackages)
 	if err := q.Start(ctx); err != nil {
 		return err
 	}
