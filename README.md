@@ -149,6 +149,8 @@ Agent options (environment variables, or `/etc/labwarden/agent.env` on VMs):
 | `LABWARDEN_SCAN_WORKERS` | `2` | Grype processes run at once (about 115 MB each) |
 | `LABWARDEN_QUEUE_MAX` | `1000` | Queued jobs above which SBOM uploads get `503` and stay in the agent's spool |
 | `LABWARDEN_EVENT_RETENTION` | `50000` | Number of log events kept |
+| `LABWARDEN_METRICS` | `off` | `bearer` serves a Prometheus text exposition (0.0.4) on `GET /metrics` behind `Authorization: Bearer`; anything else answers `404`. Session cookies are never accepted, so point a scraper's bearer token at it |
+| `LABWARDEN_METRICS_TOKEN` | | Optional dedicated bearer token for `/metrics` (at least 16 characters, never logged or shown). A read-only `vxr_` API token works too |
 | `LABWARDEN_SCHEDULER` | `true` | Central registry scans |
 | `LABWARDEN_DB_UPDATE_AT` | `03:00` | Daily time (`HH:MM`, in `TZ`) to check for a new Grype DB. After a new one, every stored SBOM is matched again, so new CVEs show up without an agent run. On start the DB is only checked when it is missing or older than 36 hours. |
 | `TZ` | `UTC` | Time zone for `LABWARDEN_DB_UPDATE_AT`, e.g. `Europe/Amsterdam` |

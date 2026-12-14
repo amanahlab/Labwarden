@@ -490,9 +490,18 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
+	metricsMode := s.cfg.MetricsMode
+	if metricsMode == "" {
+		metricsMode = "off"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"image_check":    images,
-		"version":        s.cfg.Version,
+		"image_check": images,
+		"version":     s.cfg.Version,
+		"metrics": map[string]any{
+			"enabled":         s.cfg.MetricsMode == "bearer",
+			"mode":            metricsMode,
+			"dedicated_token": s.cfg.MetricsToken != "",
+		},
 		"auth_enabled":   s.authEnabled(),
 		"scanner":        s.scan.Status(),
 		"queue":          queue,
