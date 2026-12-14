@@ -363,4 +363,20 @@ CREATE TABLE notify_op_state (
   PRIMARY KEY(kind, subject)
 ) WITHOUT ROWID;
 `,
+	// 11: scoped read-only api tokens (vxr_…) for dashboards and scrapers.
+	// They can only read the GET allowlist; mutations and the sensitive
+	// endpoints stay behind an admin session.
+	`
+CREATE TABLE api_tokens (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL,
+  prefix     TEXT NOT NULL,
+  hash       TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  last_used  TEXT,
+  last_ip    TEXT NOT NULL DEFAULT '',
+  expires_at TEXT,
+  revoked_at TEXT
+);
+`,
 }

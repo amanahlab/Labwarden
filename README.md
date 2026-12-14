@@ -20,7 +20,7 @@ A homelab vulnerability dashboard. Agents on your VMs and Docker hosts catalog t
 - **Images**: every running Docker container's image across hosts, grouped by repository, tag and digest, with its build date and the containers that run it. The server asks each image's registry whether the tag now points at a new build and whether a newer version tag exists (in the same major and beyond), and shows how old the running build is and how long an update has waited. Digest-pinned images and images with no registry digest (local builds on the classic image store) are marked.
 - **Scans and Logs**: every report received, and every agent run, warning and error. Logs have a live tail.
 - **Add host**: three steps from any page (kind, enrollment token, install commands), and it notices when the host enrolls.
-- **Settings**: enrollment tokens, enrolled hosts, agent install snippets, central registry scans and system status.
+- **Settings**: enrollment tokens, read-only API tokens (`vxr_…`) for scripts and scrapers, enrolled hosts, agent install snippets, central registry scans and system status.
 - **Alerts**: a webhook (Slack, Discord, Mattermost, Gotify, ntfy or anything that takes JSON) when a scan finds new critical or known-exploited vulnerabilities.
 
 ## Quick start

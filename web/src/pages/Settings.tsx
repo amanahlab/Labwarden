@@ -28,6 +28,7 @@ import { ago, dateTime, interval } from "@/lib/format"
 import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { useSheet } from "@/lib/useSheet"
 import { CodeBlock, DataTable, Empty, ErrorBox, Header, Mono, PageHeader, Panel, Select, Step } from "@/components/common"
+import { ApiTokensPanel } from "@/components/ApiTokensPanel"
 import { Sheet, SheetBody, SheetFooter } from "@/components/Sheet"
 import { toaster } from "@/components/ui/toaster"
 import { Tooltip } from "@/components/ui/tooltip"
@@ -60,6 +61,7 @@ export function SettingsPage() {
           <Stack gap="6">
             <Tokens />
             <EnrolledHosts />
+            <ApiTokensPanel />
           </Stack>
           <SystemPanel />
         </Grid>
