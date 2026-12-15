@@ -302,4 +302,124 @@ export_container c1 $WORK/cli2"
 fi
 rm -rf "$WORK"
 
+# Upload spool lifecycle: transient failure keeps spooled pairs, permanent HTTP
+# rejection drops the bad pair and keeps flushing newer ones, and spool() bounds
+# the queue to 20 pairs without leaving orphan .query files behind.
+eval "$(sed -n '/^upload()/,/^}/p; /^rejected()/,/^}/p; /^flush_spool()/,/^}/p; /^spool()/,/^}/p' agent/labwarden-agent.sh)"
+WORK=$(mktemp -d)
+LABWARDEN_SPOOL="$WORK/spool"
+: >"$WORK/events"
+log() { printf '%s %s\n' "$1" "$2" >>"$WORK/log"; }
+event() { printf '%s %s\n' "$1" "$2" >>"$WORK/events"; }
+api() {
+	_path=$1 _body_file=$3
+	shift 3
+	_out=""
+	while [ $# -gt 0 ]; do
+		if [ "$1" = "-o" ]; then _out=$2; shift 2; continue; fi
+		shift
+	done
+	case "$_path" in
+	*code=503*)
+		[ -n "$_out" ] && printf 'busy' >"$_out"
+		printf 503
+		return 22 ;;
+	*code=413*)
+		[ -n "$_out" ] && printf 'too large' >"$_out"
+		printf 413
+		return 22 ;;
+	*code=202*)
+		[ -n "$_out" ] && printf '{"ok":true}' >"$_out"
+		printf 202
+		return 0 ;;
+	*)
+		printf 000
+		return 7 ;;
+	esac
+}
+printf 'gz' >"$WORK/sample.sbom.gz"
+check "upload returns 1 on transient 503" 0 sh -c "WORK=$WORK; $(sed -n '/^upload()/,/^}/p' agent/labwarden-agent.sh)
+	api() { printf 503; return 22; }
+	upload '$WORK/sample.sbom.gz' 'q=1'; [ \$? -eq 1 ]"
+check "upload returns 2 on permanent 413 rejection" 0 sh -c "WORK=$WORK; $(sed -n '/^upload()/,/^}/p' agent/labwarden-agent.sh)
+	api() { printf 413; return 22; }
+	upload '$WORK/sample.sbom.gz' 'q=1'; [ \$? -eq 2 ]"
+spool "$WORK/sample.sbom.gz" "target=retry&code=503"
+check "spool creates 0700 directory with paired files" 0 eval '
+	[ "$(ls -ld "$LABWARDEN_SPOOL" | cut -c1-10)" = "drwx------" ] &&
+	[ "$(find "$LABWARDEN_SPOOL" -name "*.sbom.gz" | wc -l)" -eq 1 ] &&
+	[ "$(find "$LABWARDEN_SPOOL" -name "*.query" | wc -l)" -eq 1 ]'
+check "flush_spool keeps files on transient 503" 0 eval '
+	flush_spool &&
+	[ "$(find "$LABWARDEN_SPOOL" -name "*.sbom.gz" | wc -l)" -eq 1 ] &&
+	[ "$(find "$LABWARDEN_SPOOL" -name "*.query" | wc -l)" -eq 1 ]'
+rm -rf "$LABWARDEN_SPOOL" && mkdir -p "$LABWARDEN_SPOOL"
+printf 'bad' >"$LABWARDEN_SPOOL/01-bad.sbom.gz"
+printf 'target=bad&code=413' >"$LABWARDEN_SPOOL/01-bad.query"
+printf 'good' >"$LABWARDEN_SPOOL/02-good.sbom.gz"
+printf 'target=good&code=202' >"$LABWARDEN_SPOOL/02-good.query"
+check "flush_spool drops rejected 413 item and continues to upload newer item" 0 eval '
+	flush_spool &&
+	[ ! -e "$LABWARDEN_SPOOL/01-bad.sbom.gz" ] && [ ! -e "$LABWARDEN_SPOOL/01-bad.query" ] &&
+	[ ! -e "$LABWARDEN_SPOOL/02-good.sbom.gz" ] && [ ! -e "$LABWARDEN_SPOOL/02-good.query" ]'
+check "flush_spool records rejection reason and uploaded event" 0 eval '
+	grep -q "^error dashboard rejected spooled SBOM 01-bad.sbom.gz (HTTP 413: too large); dropped it$" "$WORK/events" &&
+	grep -q "^info uploaded spooled SBOM 02-good.sbom.gz$" "$WORK/events"'
+rm -rf "$LABWARDEN_SPOOL" && mkdir -p "$LABWARDEN_SPOOL"
+_i=0
+while [ "$_i" -lt 22 ]; do
+	_i=$((_i + 1))
+	spool "$WORK/sample.sbom.gz" "n=$_i"
+done
+check "spool bounds queue to 20 paired files without orphan queries" 0 eval '
+	[ "$(find "$LABWARDEN_SPOOL" -name "*.sbom.gz" | wc -l)" -eq 20 ] &&
+	[ "$(find "$LABWARDEN_SPOOL" -name "*.query" | wc -l)" -eq 20 ]'
+rm -rf "$WORK"
+
+# Docker agent entrypoint: drops the legacy pre-2.0 grype-db, clears only its
+# own TMPDIR, keeps looping across agent failures, and exits 0 on SIGTERM.
+EP=$(mktemp -d)
+mkdir -p /usr/local/bin /var/lib/labwarden/grype-db /var/lib/labwarden/tmp "$EP/other-tmp"
+printf 'old' >/var/lib/labwarden/grype-db/legacy
+printf 'leftover' >/var/lib/labwarden/tmp/stale
+printf 'keep' >"$EP/other-tmp/keep"
+: >"$EP/runs"
+cat > /usr/local/bin/labwarden-agent <<EOT
+#!/bin/sh
+echo run >>"$EP/runs"
+n=\$(wc -l <"$EP/runs")
+[ "\$n" -eq 1 ] && exit 1
+exit 0
+EOT
+chmod +x /usr/local/bin/labwarden-agent
+LABWARDEN_INTERVAL=1 TMPDIR=/var/lib/labwarden/tmp sh agent/docker/entrypoint.sh >"$EP/out" 2>&1 &
+ep_pid=$!
+_wait=0
+while [ "$(wc -l <"$EP/runs")" -lt 2 ] && [ "$_wait" -lt 50 ]; do
+	sleep 0.1 2>/dev/null || sleep 1
+	_wait=$((_wait + 1))
+done
+kill -TERM "$ep_pid" 2>/dev/null || true
+wait "$ep_pid"
+ep_rc=$?
+check "entrypoint removes legacy grype-db directory" 1 test -d /var/lib/labwarden/grype-db
+check "entrypoint clears its own TMPDIR and recreates it 0700" 0 eval '
+	[ ! -e /var/lib/labwarden/tmp/stale ] &&
+	[ -d /var/lib/labwarden/tmp ] &&
+	[ "$(ls -ld /var/lib/labwarden/tmp | cut -c1-10)" = "drwx------" ]'
+check "entrypoint keeps looping after a failing agent run" 0 test "$(wc -l <"$EP/runs")" -ge 2
+check "entrypoint exits 0 on SIGTERM" 0 test "$ep_rc" -eq 0
+: >"$EP/runs"
+LABWARDEN_INTERVAL=60 TMPDIR="$EP/other-tmp" sh agent/docker/entrypoint.sh >/dev/null 2>&1 &
+ep_pid2=$!
+_wait=0
+while [ "$(wc -l <"$EP/runs")" -lt 1 ] && [ "$_wait" -lt 50 ]; do
+	sleep 0.1 2>/dev/null || sleep 1
+	_wait=$((_wait + 1))
+done
+kill -TERM "$ep_pid2" 2>/dev/null || true
+wait "$ep_pid2" || true
+check "entrypoint does not clear a TMPDIR outside /var/lib/labwarden/tmp" 0 test -f "$EP/other-tmp/keep"
+rm -rf "$EP" /usr/local/bin/labwarden-agent /var/lib/labwarden
+
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" && exit 1; }
