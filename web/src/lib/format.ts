@@ -20,6 +20,12 @@ export function dateTime(iso?: string): string {
 }
 
 export function shortDate(day: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    const [y, m, d] = day.split("-").map(Number)
+    const dt = new Date(Date.UTC(y, m - 1, d))
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return day
+    return dt.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })
+  }
   const t = Date.parse(day)
   return Number.isNaN(t) ? day : new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" })
 }

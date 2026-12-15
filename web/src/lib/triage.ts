@@ -51,8 +51,10 @@ export function expiryToISO(preset: string, customDate: string): string {
   if (!preset) return ""
   if (preset === "custom") {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(customDate)) return ""
-    const iso = `${customDate}T23:59:59Z`
-    return Number.isNaN(Date.parse(iso)) ? "" : iso
+    const [y, m, d] = customDate.split("-").map(Number)
+    const dt = new Date(Date.UTC(y, m - 1, d))
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return ""
+    return `${customDate}T23:59:59Z`
   }
   const days = Number(preset)
   if (!Number.isFinite(days) || days <= 0) return ""

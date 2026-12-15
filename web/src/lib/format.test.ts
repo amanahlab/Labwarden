@@ -42,9 +42,16 @@ describe("date and numeric formatters", () => {
     expect(dateTime(NOW_ISO)).toBe(new Date(NOW_MS).toLocaleString())
 
     expect(shortDate("bad")).toBe("bad")
-    expect(shortDate("2026-06-15")).toBe(
-      new Date(Date.parse("2026-06-15")).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
-    )
+    expect(shortDate("2026-02-29")).toBe("2026-02-29")
+    const wantJune15 = new Date(Date.UTC(2026, 5, 15)).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    })
+    expect(shortDate("2026-06-15")).toBe(wantJune15)
+    expect(shortDate("2026-06-15")).toContain("15")
+    expect(shortDate("2026-01-01")).toContain("1")
+    expect(shortDate(NOW_ISO)).toBe(new Date(NOW_MS).toLocaleDateString(undefined, { month: "short", day: "numeric" }))
   })
 
   it("formats numbers and percentages", () => {
