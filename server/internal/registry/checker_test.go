@@ -347,3 +347,16 @@ func TestClassifyNeverLooksLikeAFailureForMissingImages(t *testing.T) {
 		t.Errorf("got %+v", got["1"])
 	}
 }
+
+func TestRegistriesSorted(t *testing.T) {
+	c := checker(t, Options{Registries: []string{"quay.io", "registry.lan:5000"}})
+	got := c.Registries()
+	for i := 1; i < len(got); i++ {
+		if got[i-1] > got[i] {
+			t.Fatalf("Registries() not sorted: %v", got)
+		}
+	}
+	if len(got) < 4 {
+		t.Fatalf("Registries() = %v, want defaults + extras", got)
+	}
+}

@@ -22,3 +22,12 @@ func TestSyftEnvUsesGrypeRegistrySettings(t *testing.T) {
 		t.Error("a GRYPE_ setting overrode the SYFT_ one")
 	}
 }
+
+func TestTrim(t *testing.T) {
+	if got := trim("  short  ", 10); got != "short" {
+		t.Errorf("short = %q, want short", got)
+	}
+	if got := trim("  abcdef  ", 4); got != "abcd…" {
+		t.Errorf("long = %q, want abcd…", got)
+	}
+}

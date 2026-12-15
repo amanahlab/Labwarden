@@ -504,4 +504,7 @@ func TestConfigValidation(t *testing.T) {
 		n.cfg.Digest != "off" || n.cfg.DigestAt != "07:30" || n.cfg.Window != 60*time.Second {
 		t.Fatalf("defaults: %v %+v", err, n.cfg)
 	}
+	if n.Window() != 60*time.Second || n.Operational() || n.Digest() != "off" || n.DigestAt() != "07:30" {
+		t.Fatalf("accessors: window=%v op=%v digest=%q at=%q", n.Window(), n.Operational(), n.Digest(), n.DigestAt())
+	}
 }
