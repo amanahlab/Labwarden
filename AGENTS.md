@@ -53,7 +53,7 @@ Project rules for coding agents. `CLAUDE.md` holds the same rules. Change both f
 ## Build and test
 
 ```bash
-scripts/test.sh          # go vet + go test + web typecheck/lint/build, all in containers
+scripts/test.sh          # go vet + go test + web lint/test/typecheck/build, all in containers
 scripts/test.sh go web    # only these sections (go, web, vuln, shell); CI runs each as a parallel job
 scripts/e2e.sh           # full stack + testbed, asserts known CVEs arrive in the dashboard
 scripts/screenshots.sh   # every page, light and dark, three widths, into screenshots/ (gitignored)
