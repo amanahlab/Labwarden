@@ -13,16 +13,16 @@ A homelab vulnerability dashboard. Agents on your VMs and Docker hosts catalog t
   <img src="docs/images/overview-light.png" alt="The LabWarden Overview page: a status line, four cards with counts, the findings trend and the riskiest hosts" width="100%">
 </picture>
 
-- **Overview**: critical/high counts, known exploited (CISA KEV), fix availability, a 7/30/90-day trend, the riskiest hosts and the top vulnerabilities.
+- **Overview**: critical/high counts, known exploited (CISA KEV), fix availability, end-of-life OS and target warnings, a 7/30/90-day trend, the riskiest hosts and the top vulnerabilities.
 - **Inventory**: find installed packages across live hosts, including packages with no findings. Each name, version and ecosystem shows the hosts, targets and installation paths, with distinct active vulnerability and KEV counts.
-- **Vulnerabilities**: one row per CVE/GHSA, per package instance, per host or per package location (path on a target), each drilling down to its package instances. Search, sort, filter by severity, KEV, fix state, triage status, group and ecosystem. Paginated, with CSV export.
-- **Vulnerability detail**: description, references, CVSS, EPSS, risk, CWEs, affected packages, and triage (acknowledge, ignore, or mark as a false positive, globally or for one host).
-- **Hosts**: health (healthy, stale, failing), grouped by group or kind, plus per-host findings, targets, scan history and logs. A target with a stored SBOM can be downloaded as the raw Syft JSON (`GET /api/v1/targets/{id}/sbom`, admin session only).
-- **Images**: every running Docker container's image across hosts, grouped by repository, tag and digest, with its build date and the containers that run it. The server asks each image's registry whether the tag now points at a new build and whether a newer version tag exists (in the same major and beyond), and shows how old the running build is and how long an update has waited. Digest-pinned images and images with no registry digest (local builds on the classic image store) are marked.
-- **Scans and Logs**: every report received, and every agent run, warning and error. Logs have a live tail.
+- **Vulnerabilities**: one row per CVE/GHSA, per remediation package (grouped by package and fixed version), per package instance, per host or per package location (path on a target), each drilling down to its package instances. Search, sort, filter by severity, KEV, fix state, triage status, group, ecosystem and exact package version, with bulk triage and CSV export.
+- **Vulnerability detail**: description, references, CVSS, EPSS, risk, CWEs, affected packages, and triage (acknowledge, ignore, or mark as a false positive, scoped globally or to a group, host or target, with optional expiry).
+- **Hosts**: health (healthy, stale, failing), end-of-life OS and target badges, grouped by group or kind, plus per-host findings, targets, scan history and logs. A target with a stored SBOM can be downloaded as the raw Syft JSON (`GET /api/v1/targets/{id}/sbom`, admin session only).
+- **Images**: every running Docker container's image across hosts, grouped by repository, tag and digest, with its build date, open vulnerability and KEV counts, and the containers that run it. The server asks each image's registry whether the tag now points at a new build and whether a newer version tag exists (in the same major and beyond), and shows how old the running build is and how long an update has waited. Digest-pinned images and images with no registry digest (local builds on the classic image store) are marked.
+- **Scans and Logs**: every report received with per-scan diffs (new and fixed findings), and every agent run, warning and error. Logs have a live tail.
 - **Add host**: three steps from any page (kind, enrollment token, install commands), and it notices when the host enrolls.
 - **Settings**: enrollment tokens, read-only API tokens (`vxr_…`) for scripts and scrapers, enrolled hosts, agent install snippets, central registry scans and system status.
-- **Alerts**: a webhook (Slack, Discord, Mattermost, Gotify, ntfy or anything that takes JSON) when a scan finds new critical or known-exploited vulnerabilities.
+- **Alerts**: coalesced webhook alerts (Slack, Discord, Mattermost, Gotify, ntfy or anything that takes JSON) for new findings, optional operational alerts (stale/failing hosts, outdated vulnerable images, failing Grype DB updates) and daily or weekly digests.
 
 ## Quick start
 
@@ -165,10 +165,10 @@ Agent options (environment variables, or `/etc/labwarden/agent.env` on VMs):
 | `LABWARDEN_QUEUE_MAX` | `1000` | When this many scan jobs are waiting, SBOM uploads get `503` and stay in the agent's spool. Inventory and maintenance jobs do not count |
 | `LABWARDEN_EVENT_RETENTION` | `50000` | Number of log events kept |
 | `LABWARDEN_METRICS` | `off` | `bearer` serves a Prometheus text exposition (0.0.4) on `GET /metrics` behind `Authorization: Bearer`; anything else answers `404`. Session cookies are never accepted, so point a scraper's bearer token at it |
-| `LABWARDEN_METRICS_TOKEN` | | Optional dedicated bearer token for `/metrics` (at least 16 characters, never logged or shown). A read-only `vxr_` API token works too |
+| `LABWARDEN_METRICS_TOKEN` | | Optional dedicated bearer token for `/metrics` (at least 16 characters, must not start with `vxr_`, never logged or shown). A read-only `vxr_` API token works too |
 | `LABWARDEN_SCHEDULER` | `true` | Central registry scans |
 | `LABWARDEN_DB_UPDATE_AT` | `03:00` | Daily time (`HH:MM`, in `TZ`) to check for a new Grype DB. After a new one, every stored SBOM is matched again, so new CVEs show up without an agent run. On start the DB is only checked when it is missing or older than 36 hours. |
-| `TZ` | `UTC` | Time zone for `LABWARDEN_DB_UPDATE_AT`, e.g. `Europe/Amsterdam` |
+| `TZ` | `UTC` | Time zone for `LABWARDEN_DB_UPDATE_AT`, `LABWARDEN_NOTIFY_DIGEST_AT` and the weekly OS support refresh, e.g. `Europe/Amsterdam` |
 | `LABWARDEN_NOTIFY_URL` | *(empty: off)* | Webhook for alerts. Never logged or shown in the UI. |
 | `LABWARDEN_NOTIFY_FORMAT` | `json` | `json` posts `{title, text, content, message, host, target, link, findings}`. `ntfy` posts plain text with ntfy headers. |
 | `LABWARDEN_NOTIFY_MIN_SEVERITY` | `Critical` | `Critical`, `High`, `Medium` or `Low` |
@@ -201,6 +201,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md). For a plain-l
 
 **Who can do what.**
 - **The admin** (one password) can do everything in the web UI. Sessions live on the server and can be ended from Settings. Logins are throttled per address and in total.
+- **A read-only API token (`vxr_…`)** can only `GET` an affirmative allowlist of dashboard read endpoints (and `/metrics` when `LABWARDEN_METRICS=bearer`), within its expiry. It cannot mutate anything or read secrets, logs, system status or raw SBOM exports.
 - **An enrollment token** can only enroll new hosts, within its expiry and host limit. It cannot read anything or report for a host.
 - **A host credential** can only report for its own host: SBOMs, events and run status. It cannot read the dashboard. A stolen credential can feed false data for that one host until you reset it on the host's page; also revoke the token that enrolled it.
 - **The server never sends anything to agents.** Agents only push, so a compromised dashboard cannot run code on them. The installer is the exception: it runs as root, so download it, check its SHA-256 against Settings, then run it. It checks Syft against pinned checksums and the agent script against the checksum the dashboard put in it.
@@ -209,7 +210,9 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md). For a plain-l
 - set `LABWARDEN_TLS_CERT` and `LABWARDEN_TLS_KEY`, which serve HTTPS directly and pick up renewed certificates; agents with a private CA use `LABWARDEN_CA_FILE`; or
 - put the dashboard behind an HTTPS reverse proxy, with `LABWARDEN_TRUSTED_PROXIES` set to the proxy's address (so login throttling sees real client addresses) and `LABWARDEN_PUBLIC_URL` set to the `https://` URL.
 
-**Outbound calls.** Besides the daily Grype DB download, the server calls container registries: for central scans, and for the Images page's update checks. Image names come from agents, so a compromised host could otherwise make the server send requests to any address on your network. The checks only go to registries on an allowlist (the well-known public ones, `LABWARDEN_IMAGE_REGISTRIES`, and registries you gave credentials for), and every request is checked against it, redirects and token servers included: a token server is allowed only when an allowed registry names it. Other images stay *Not checked*. Credentials are sent only to their own registry. `LABWARDEN_IMAGE_CHECK=false` turns the checks off.
+**Outbound calls.** Besides the daily Grype DB download, the server makes two other outbound calls:
+- **Container registries** (for central scans and the Images page's update checks). Image names come from agents, so a compromised host could otherwise make the server send requests to any address on your network. The checks only go to registries on an allowlist (the well-known public ones, `LABWARDEN_IMAGE_REGISTRIES`, and registries you gave credentials for), and every request is checked against it, redirects and token servers included: a token server is allowed only when an allowed registry names it. Other images stay *Not checked*. Credentials are sent only to their own registry. `LABWARDEN_IMAGE_CHECK=false` turns the checks off.
+- **OS support dates** (`https://endoflife.date/api/v1/products/`), refreshed weekly for a fixed list of products without following redirects; no host names, versions or inventory leave your network. `LABWARDEN_EOL_CHECK=false` turns the refresh off and uses the embedded snapshot or cached dates only.
 
 **Docker.** Access to the Docker socket is root on that host, even when it is mounted `:ro`. Prefer a socket proxy that allows only `GET` on containers and images, such as `tecnativa/docker-socket-proxy` with `CONTAINERS=1 IMAGES=1 POST=0`, and point the agent at it with `LABWARDEN_DOCKER_URL` (see the Compose snippet in Settings). The shipped `docker-compose.yml` runs the dashboard with a read-only root filesystem, no capabilities and `no-new-privileges`. The testbed's Docker agent in `docker-compose.dev.yml` runs the same way, except that it keeps `DAC_OVERRIDE` to unpack container filesystems. The VM agent's systemd unit is sandboxed the same way.
 

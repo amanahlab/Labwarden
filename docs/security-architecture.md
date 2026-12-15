@@ -185,11 +185,12 @@ The dashboard runs as an unprivileged user (uid 10001).
 1. Use a strong admin password: keep the generated one, or set your own long random `LABWARDEN_ADMIN_PASSWORD`.
 2. Serve the dashboard over HTTPS, either directly or through a reverse proxy with `LABWARDEN_TRUSTED_PROXIES` and `LABWARDEN_PUBLIC_URL` set.
 3. Give enrollment tokens a short expiry and a host limit, and revoke them when you're done.
-4. Install agents with the download, check, run snippet from Settings.
-5. Use the socket proxy for Docker agents.
-6. Give registry credentials read access only.
-7. If a host is compromised or retired, delete it or click **Reset credential**, and revoke the token that enrolled it.
-8. Look at **Logs** now and then for refused logins and rejected agent requests.
+4. Give read-only API tokens (`vxr_…`) an expiry, keep them over HTTPS, and revoke unused ones in Settings.
+5. Install agents with the download, check, run snippet from Settings.
+6. Use the socket proxy for Docker agents.
+7. Give registry credentials read access only.
+8. If a host is compromised or retired, delete it or click **Reset credential**, and revoke the token that enrolled it.
+9. Look at **Logs** now and then for refused logins and rejected agent requests.
 
 ## Known limitations
 

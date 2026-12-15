@@ -59,6 +59,8 @@ All settings go in `.env`. Apply changes with `docker compose up -d`.
 | `LABWARDEN_SCAN_WORKERS` | How many matching jobs run at once (default `2`). |
 | `LABWARDEN_IMAGE_CHECK_INTERVAL` | How often the Images page compares running images with their registries (default `24h`). `LABWARDEN_IMAGE_CHECK=false` turns the checks off. |
 | `LABWARDEN_IMAGE_REGISTRIES` | Your own registries the image checks may ask, such as `registry.example.com:5000`. Well-known public registries are allowed already. |
+| `LABWARDEN_METRICS`, `LABWARDEN_METRICS_TOKEN` | Set `LABWARDEN_METRICS=bearer` to expose Prometheus metrics on `GET /metrics` behind `Authorization: Bearer` (using a `vxr_` API token from Settings or an optional dedicated `LABWARDEN_METRICS_TOKEN`). |
+| `LABWARDEN_EOL_CHECK` | Weekly OS support date refresh from `endoflife.date` (default `true`). Set `false` for air-gapped installs to use the embedded snapshot only. |
 
 The full list is in the README under **Server configuration**.
 
@@ -129,6 +131,25 @@ The Images page asks each image's registry whether a newer build or version exis
 
 **Settings → System → Image updates** then lists the registry under *With credentials* (the names only; the dashboard never shows or logs the credentials). A registry with credentials is allowed for the image checks without listing it in `LABWARDEN_IMAGE_REGISTRIES`. Keep `registry-auth/` out of git and out of backups that others can read.
 
+## Prometheus metrics
+
+To scrape fleet counts into Prometheus or Grafana:
+
+1. Add `LABWARDEN_METRICS=bearer` to `.env` and run `docker compose up -d`.
+2. Create a read-only API token (`vxr_…`) in **Settings → Read-only API tokens**, or set a dedicated `LABWARDEN_METRICS_TOKEN` (at least 16 characters, not starting with `vxr_`) in `.env`.
+3. Point Prometheus at `/metrics` with a bearer token (session cookies are never accepted):
+
+   ```yaml
+   scrape_configs:
+     - job_name: labwarden
+       scheme: https
+       static_configs:
+         - targets: ["labwarden.example.lan"]
+       authorization:
+         type: Bearer
+         credentials_file: /etc/prometheus/secrets/labwarden-token
+   ```
+
 ## Updating
 
 Each release pins a new image in `docker-compose.yml`. Download the new file, then pull and restart:
@@ -157,7 +178,7 @@ docker compose start labwarden
 
 Treat backups as sensitive. They hold your inventory of hosts and vulnerabilities, and the key that protects admin sessions. Tokens and credentials inside are stored only as hashes.
 
-After a restore without `LABWARDEN_ADMIN_PASSWORD` set, the server generates a new admin password. Read it again with `docker compose exec labwarden cat /data/admin-password`. The new password ends all sessions.
+After a restore without `LABWARDEN_ADMIN_PASSWORD` set, the server generates a new admin password. Read it again with `docker compose exec labwarden cat /data/admin-password`. The new password ends all sessions. Any read-only API tokens (`vxr_…`) that were active when the backup was taken remain valid until they expire or are revoked again in Settings, so review **Settings → Read-only API tokens** after restoring an older archive.
 
 Never run `docker compose down -v`: the `-v` deletes the data volume.
 
