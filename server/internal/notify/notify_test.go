@@ -508,3 +508,47 @@ func TestConfigValidation(t *testing.T) {
 		t.Fatalf("accessors: window=%v op=%v digest=%q at=%q", n.Window(), n.Operational(), n.Digest(), n.DigestAt())
 	}
 }
+
+func TestStatusHidesURL(t *testing.T) {
+	n, _ := setup(t, Config{URL: "https://hooks.example/s3cr3t-token", MinSeverity: "High", KEV: true})
+	status := n.Status()
+	if enabled, ok := status["enabled"].(bool); !ok || !enabled {
+		t.Fatalf("enabled = %v, want true", status["enabled"])
+	}
+	if _, hasURL := status["url"]; hasURL {
+		t.Fatalf("Status() exposed url key: %+v", status)
+	}
+	b, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "s3cr3t") || strings.Contains(string(b), "hooks.example") {
+		t.Fatalf("Status() leaked webhook URL: %s", b)
+	}
+}
+
+func TestFlushKEVOverridesMinSeverity(t *testing.T) {
+	ts, h := receiver(t, http.StatusOK)
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", KEV: true})
+	ingest(t, st, store.IngestMeta{Host: "vm-1", Target: "/"}, synth(
+		match("CVE-MED-NOKEV", "Medium", "pkg-a", "fixed", false),
+		match("CVE-LOW-KEV", "Low", "pkg-b", "fixed", true),
+	))
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("sent with KEV=true = %d, want 1", sent)
+	}
+	_, body := wait(t, h)
+	if !strings.Contains(string(body), "CVE-LOW-KEV") || strings.Contains(string(body), "CVE-MED-NOKEV") {
+		t.Fatalf("payload = %s", body)
+	}
+
+	// With KEV override disabled, a Low KEV finding below Critical must be dropped.
+	nNoKEV, st2 := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", KEV: false})
+	ingest(t, st2, store.IngestMeta{Host: "vm-2", Target: "/"}, synth(
+		match("CVE-LOW-KEV", "Low", "pkg-b", "fixed", true),
+	))
+	if sent := flush(t, nNoKEV); sent != 0 {
+		t.Fatalf("sent with KEV=false = %d, want 0", sent)
+	}
+	want(t, h, 0)
+}

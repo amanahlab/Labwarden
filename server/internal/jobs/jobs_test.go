@@ -602,3 +602,34 @@ func TestWorkerInsertOptsAndTimeouts(t *testing.T) {
 		t.Errorf("digestWorker nil notifier: %v", err)
 	}
 }
+
+func TestDBUpdateWorkerRetryQueuesRematch(t *testing.T) {
+	q, _ := setup(t, true)
+	ctx := t.Context()
+	w := &dbUpdateWorker{q: q}
+
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE kind='rematch_all'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// First attempt with no DB update (fakeGrype returns updateAvailable:false) skips re-matching.
+	if err := w.Work(ctx, &river.Job[DBUpdateArgs]{JobRow: &rivertype.JobRow{Attempt: 1}}); err != nil {
+		t.Fatalf("attempt 1: %v", err)
+	}
+	if got := count(); got != 0 {
+		t.Fatalf("rematch_all jobs after attempt 1 = %d, want 0", got)
+	}
+
+	// A retry still queues rematch_all because an earlier failed attempt may have swapped the DB.
+	if err := w.Work(ctx, &river.Job[DBUpdateArgs]{JobRow: &rivertype.JobRow{Attempt: 2}}); err != nil {
+		t.Fatalf("attempt 2: %v", err)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("rematch_all jobs after retry attempt 2 = %d, want 1", got)
+	}
+}
