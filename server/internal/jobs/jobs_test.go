@@ -516,3 +516,89 @@ func TestDailyAt(t *testing.T) {
 		}
 	}
 }
+
+func TestRematchAllWorkerAndHandlePanic(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+
+	if opts := (RematchAllArgs{}).InsertOpts(); opts.Queue != QueueMaint || opts.MaxAttempts != 10 || !opts.UniqueOpts.ByArgs {
+		t.Fatalf("RematchAllArgs.InsertOpts = %+v", opts)
+	}
+	w := &rematchAllWorker{q: q}
+	if err := w.Work(ctx, &river.Job[RematchAllArgs]{}); err != nil {
+		t.Fatalf("empty rematchAllWorker: %v", err)
+	}
+	evs, err := st.ListEvents(ctx, store.EventFilter{Q: "re-matching"}, store.Page{Size: 10})
+	if err != nil || evs.Total != 0 {
+		t.Fatalf("events with no targets = %+v, err=%v", evs, err)
+	}
+
+	res, err := st.IngestReport(ctx, store.IngestMeta{Host: "vm-r", Target: "/"}, reportFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, sz, err := q.sboms.Put(strings.NewReader(`{"artifacts":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTargetSBOM(ctx, res.TargetID, sha, sz, store.IngestMeta{Host: "vm-r", Target: "/"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Work(ctx, &river.Job[RematchAllArgs]{}); err != nil {
+		t.Fatalf("rematchAllWorker with target: %v", err)
+	}
+	stats, err := q.Stats(ctx)
+	if err != nil || stats.Rematching != 1 {
+		t.Fatalf("stats after rematchAllWorker = %+v, err=%v", stats, err)
+	}
+	evs, err = st.ListEvents(ctx, store.EventFilter{Q: "re-matching 1 targets"}, store.Page{Size: 10})
+	if err != nil || evs.Total != 1 {
+		t.Fatalf("rematch event = %+v, err=%v", evs, err)
+	}
+
+	var buf strings.Builder
+	h := &errorHandler{st: st, log: slog.New(slog.NewTextHandler(&buf, nil))}
+	if got := h.HandlePanic(ctx, &rivertype.JobRow{Kind: "scan", ID: 42}, "boom", "stack"); got != nil {
+		t.Fatalf("HandlePanic returned %+v, want nil", got)
+	}
+	if !strings.Contains(buf.String(), "job panicked") || !strings.Contains(buf.String(), "boom") {
+		t.Fatalf("HandlePanic log = %q", buf.String())
+	}
+}
+
+func TestWorkerInsertOptsAndTimeouts(t *testing.T) {
+	q, _ := setup(t, false)
+	ctx := t.Context()
+
+	if o := (NotifyFlushArgs{}).InsertOpts(); o.Queue != QueueMaint || o.MaxAttempts != 3 || !o.UniqueOpts.ByArgs {
+		t.Errorf("NotifyFlushArgs.InsertOpts = %+v", o)
+	}
+	if o := (OpCheckArgs{}).InsertOpts(); o.Queue != QueueMaint || o.MaxAttempts != 2 || !o.UniqueOpts.ByArgs {
+		t.Errorf("OpCheckArgs.InsertOpts = %+v", o)
+	}
+	if o := (DigestArgs{}).InsertOpts(); o.Queue != QueueMaint || o.MaxAttempts != 2 || !o.UniqueOpts.ByArgs {
+		t.Errorf("DigestArgs.InsertOpts = %+v", o)
+	}
+	if got := (&notifyFlushWorker{q: q}).Timeout(nil); got != 2*time.Minute {
+		t.Errorf("notifyFlushWorker.Timeout = %v", got)
+	}
+	if got := (&opCheckWorker{q: q}).Timeout(nil); got != 5*time.Minute {
+		t.Errorf("opCheckWorker.Timeout = %v", got)
+	}
+	if got := (&digestWorker{q: q}).Timeout(nil); got != 2*time.Minute {
+		t.Errorf("digestWorker.Timeout = %v", got)
+	}
+	if got := (&eolUpdateWorker{q: q}).Timeout(nil); got != 5*time.Minute {
+		t.Errorf("eolUpdateWorker.Timeout = %v", got)
+	}
+	// Notification workers no-op cleanly when Notifier is nil.
+	if err := (&notifyFlushWorker{q: q}).Work(ctx, &river.Job[NotifyFlushArgs]{}); err != nil {
+		t.Errorf("notifyFlushWorker nil notifier: %v", err)
+	}
+	if err := (&opCheckWorker{q: q}).Work(ctx, &river.Job[OpCheckArgs]{}); err != nil {
+		t.Errorf("opCheckWorker nil notifier: %v", err)
+	}
+	if err := (&digestWorker{q: q}).Work(ctx, &river.Job[DigestArgs]{}); err != nil {
+		t.Errorf("digestWorker nil notifier: %v", err)
+	}
+}

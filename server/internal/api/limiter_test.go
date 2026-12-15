@@ -158,3 +158,31 @@ func TestLoginBudgetAcrossClients(t *testing.T) {
 		t.Errorf("pause warnings = %d, want 1", paused)
 	}
 }
+
+func TestEventGateThrottleAndEviction(t *testing.T) {
+	c := newFakeClock()
+	g := newEventGate(time.Minute)
+	g.now = c.now
+	if !g.allow("198.51.100.1") {
+		t.Fatal("first event should be allowed")
+	}
+	if g.allow("198.51.100.1") {
+		t.Fatal("second event inside window should be suppressed")
+	}
+	c.add(time.Minute)
+	if !g.allow("198.51.100.1") {
+		t.Fatal("event after window elapsed should be allowed")
+	}
+	// Fill table to capacity with active entries: new client is rejected.
+	for i := len(g.last); i < maxTrackedClients; i++ {
+		g.last[fmt.Sprintf("10.%d.%d.%d", i/65536, (i/256)%256, i%256)] = c.now()
+	}
+	if g.allow("203.0.113.50") {
+		t.Fatal("new client should be rejected when table is full of active entries")
+	}
+	// Once existing entries expire, eviction makes room.
+	c.add(2 * time.Minute)
+	if !g.allow("203.0.113.50") {
+		t.Fatal("new client should be allowed after expired entries are evicted")
+	}
+}

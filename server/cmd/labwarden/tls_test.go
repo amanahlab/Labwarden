@@ -11,10 +11,13 @@ import (
 	"encoding/pem"
 	"log/slog"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -183,5 +186,46 @@ func TestProbeAddr(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("probeAddr(%q) = %q, %v; want %q", tc.addr, got, err, tc.want)
 		}
+	}
+}
+
+func TestHealthcheck(t *testing.T) {
+	t.Setenv("LABWARDEN_ADDR", "8080")
+	t.Setenv("LABWARDEN_TLS_CERT", "")
+	if code := healthcheck(); code != 1 {
+		t.Fatalf("bad addr: exit %d, want 1", code)
+	}
+
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(int(status.Load()))
+	})
+
+	srv := httptest.NewServer(h)
+	t.Setenv("LABWARDEN_ADDR", srv.Listener.Addr().String())
+	if code := healthcheck(); code != 0 {
+		t.Fatalf("healthy http server: exit %d, want 0", code)
+	}
+	status.Store(http.StatusServiceUnavailable)
+	if code := healthcheck(); code != 1 {
+		t.Fatalf("503 http server: exit %d, want 1", code)
+	}
+	srv.Close()
+	if code := healthcheck(); code != 1 {
+		t.Fatalf("closed server: exit %d, want 1", code)
+	}
+
+	status.Store(http.StatusOK)
+	tlsSrv := httptest.NewTLSServer(h)
+	defer tlsSrv.Close()
+	t.Setenv("LABWARDEN_ADDR", tlsSrv.Listener.Addr().String())
+	t.Setenv("LABWARDEN_TLS_CERT", "self-signed.pem")
+	if code := healthcheck(); code != 0 {
+		t.Fatalf("healthy tls server: exit %d, want 0", code)
 	}
 }

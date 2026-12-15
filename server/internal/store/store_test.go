@@ -1999,3 +1999,148 @@ func TestDigestSummaryFallbackWhenEOLUnavailable(t *testing.T) {
 		t.Fatal("GetHost should propagate EOL lookup error")
 	}
 }
+
+func TestUpdateHostAndListGroups(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	h1, err := st.IngestReport(ctx, IngestMeta{Host: "web-1", Kind: "vm", Group: "prod", Target: "/", IntervalSec: 3600}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := st.IngestReport(ctx, IngestMeta{Host: "web-2", Kind: "vm", Group: "prod", Target: "/", IntervalSec: 3600}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(ctx, IngestMeta{Host: "nas-1", Kind: "vm", Group: "lab", Target: "/", IntervalSec: 3600}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.w.ExecContext(ctx, `UPDATE hosts SET last_seen = '2020-01-01T00:00:00Z' WHERE id = ?`, h2.HostID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.UpdateHost(ctx, h1.HostID, nil, nil); err != nil {
+		t.Fatalf("empty UpdateHost: %v", err)
+	}
+	grp, notes := "edge", "primary web node"
+	if err := st.UpdateHost(ctx, h1.HostID, &grp, &notes); err != nil {
+		t.Fatalf("UpdateHost: %v", err)
+	}
+	got, err := st.GetHost(ctx, h1.HostID)
+	if err != nil || got.Group != "edge" || got.Notes != "primary web node" {
+		t.Fatalf("GetHost after update = %+v, %v", got, err)
+	}
+
+	blank := "   "
+	if err := st.UpdateHost(ctx, h1.HostID, &blank, nil); err != nil {
+		t.Fatalf("UpdateHost blank group: %v", err)
+	}
+	got, err = st.GetHost(ctx, h1.HostID)
+	if err != nil || got.Group != "default" {
+		t.Fatalf("blank group = %q, want default", got.Group)
+	}
+	if err := st.UpdateHost(ctx, 999999, &grp, nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateHost missing id: err = %v, want ErrNotFound", err)
+	}
+
+	groups, err := st.ListGroups(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]GroupRow{}
+	for _, g := range groups {
+		byName[g.Name] = g
+	}
+	if len(groups) != 3 || byName["prod"].Hosts != 1 || byName["prod"].Stale != 1 || byName["prod"].Total == 0 {
+		t.Fatalf("ListGroups = %+v", groups)
+	}
+	if byName["default"].Hosts != 1 || byName["default"].Stale != 0 || byName["lab"].Hosts != 1 {
+		t.Fatalf("ListGroups default/lab = %+v", byName)
+	}
+}
+
+func TestPruneEvents(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	for i := 1; i <= 5; i++ {
+		if err := st.AddEvent(ctx, Event{Level: "info", Source: "system", Message: fmt.Sprintf("ev-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PruneEvents(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.ListEvents(ctx, EventFilter{}, Page{Size: 20})
+	if err != nil || list.Total != 5 {
+		t.Fatalf("after PruneEvents(10): total=%d err=%v", list.Total, err)
+	}
+	if err := st.PruneEvents(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	list, err = st.ListEvents(ctx, EventFilter{}, Page{Size: 20})
+	if err != nil || list.Total != 2 || list.Items[0].Message != "ev-5" || list.Items[1].Message != "ev-4" {
+		t.Fatalf("after PruneEvents(2): %+v, err=%v", list, err)
+	}
+	if err := st.PruneEvents(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	list, err = st.ListEvents(ctx, EventFilter{}, Page{Size: 20})
+	if err != nil || list.Total != 0 {
+		t.Fatalf("after PruneEvents(0): total=%d err=%v", list.Total, err)
+	}
+}
+
+func TestCentralTargetLifecycle(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	if _, err := st.CreateCentralTarget(ctx, CentralTarget{Ref: "-bad"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid ref: err = %v, want ErrInvalid", err)
+	}
+	c, err := st.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HostName != "central" || c.Group != "central" || c.IntervalMin != 1440 || !c.Enabled {
+		t.Fatalf("defaults = %+v", c)
+	}
+	if _, err := st.CreateCentralTarget(ctx, CentralTarget{Ref: "alpine:3.20"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("duplicate ref: err = %v, want ErrInvalid", err)
+	}
+
+	if err := st.SetCentralTargetEnabled(ctx, c.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetCentralTarget(ctx, c.ID)
+	if err != nil || got.Enabled {
+		t.Fatalf("after disable: %+v, err=%v", got, err)
+	}
+	due, err := st.DueCentralTargets(ctx)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("disabled target due: %+v, err=%v", due, err)
+	}
+
+	if err := st.SetCentralTargetEnabled(ctx, c.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	due, err = st.DueCentralTargets(ctx)
+	if err != nil || len(due) != 1 || due[0].ID != c.ID {
+		t.Fatalf("enabled target due: %+v, err=%v", due, err)
+	}
+	if err := st.MarkCentralRun(ctx, c.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	due, err = st.DueCentralTargets(ctx)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("just-ran target due: %+v, err=%v", due, err)
+	}
+
+	if err := st.DeleteCentralTarget(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteCentralTarget(ctx, c.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete: err = %v, want ErrNotFound", err)
+	}
+	if _, err := st.GetCentralTarget(ctx, c.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetCentralTarget after delete: err = %v, want ErrNoRows", err)
+	}
+}

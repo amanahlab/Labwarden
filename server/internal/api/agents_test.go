@@ -280,3 +280,73 @@ func TestCentralTargetAndAgentHostNamesClash(t *testing.T) {
 		t.Fatalf("enroll under a central target's name: status %d, body %v; want 409", code, body)
 	}
 }
+
+func TestRevokeTokenAndListCredentials(t *testing.T) {
+	ts, st := newTestServer(t)
+	c := login(t, ts, testPassword)
+
+	resp, err := c.Post(ts.URL+"/api/v1/tokens", "application/json", strings.NewReader(`{"name":"temp"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Token struct {
+			ID int64 `json:"id"`
+		} `json:"token"`
+		Value string `json:"value"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create token: status %d", resp.StatusCode)
+	}
+
+	del := func(path string) int {
+		req, _ := http.NewRequest(http.MethodDelete, ts.URL+path, nil)
+		r, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	if code := del("/api/v1/tokens/not-an-id"); code != http.StatusBadRequest {
+		t.Errorf("revoke invalid id: status %d, want 400", code)
+	}
+	if code := del("/api/v1/tokens/99999"); code != http.StatusNotFound {
+		t.Errorf("revoke missing id: status %d, want 404", code)
+	}
+	if code := del("/api/v1/tokens/" + strconv.FormatInt(created.Token.ID, 10)); code != http.StatusOK {
+		t.Fatalf("revoke token: status %d, want 200", code)
+	}
+	if code, _ := postAgent(t, ts, created.Value, "/api/v1/ingest/enroll", `{"host":"vm-revoked"}`); code != http.StatusUnauthorized {
+		t.Errorf("enroll with revoked token: status %d, want 401", code)
+	}
+
+	enroll(t, st, "vm-a")
+	enroll(t, st, "vm-b")
+	if err := st.RevokeCredential(t.Context(), "vm-b"); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := http.Get(ts.URL + "/api/v1/agent-credentials"); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("unauth listCredentials: status %d, want 401", resp.StatusCode)
+		}
+	}
+	var creds []store.Credential
+	if code := getJSON(t, c, ts.URL+"/api/v1/agent-credentials", &creds); code != http.StatusOK || len(creds) != 1 || creds[0].Host != "vm-a" {
+		t.Fatalf("listCredentials: status %d, creds=%+v", code, creds)
+	}
+
+	if code := del("/api/v1/hosts/bad/credential"); code != http.StatusBadRequest {
+		t.Errorf("resetCredential bad id: status %d, want 400", code)
+	}
+	if code := del("/api/v1/hosts/99999/credential"); code != http.StatusNotFound {
+		t.Errorf("resetCredential missing host: status %d, want 404", code)
+	}
+}
