@@ -13,7 +13,7 @@ check_go() {
 }
 
 check_web() {
-  echo "== web lint / build"
+  echo "== web lint / test / build"
   # Reinstall when the lockfile is newer than the last install (npm writes
   # node_modules/.package-lock.json at the end of every install), e.g. after a
   # pull or branch switch that added a dependency.
@@ -22,6 +22,7 @@ check_web() {
     scripts/npm.sh ci --no-audit --no-fund
   fi
   scripts/npm.sh run lint
+  scripts/npm.sh test
   scripts/npm.sh run build
 }
 
