@@ -1023,24 +1023,19 @@ func TestAPITokenScope(t *testing.T) {
 			t.Fatal("list leaks token hashes")
 		}
 	}
+	if code := get(created.Value, "/summary"); code != http.StatusOK {
+		t.Fatalf("newly created HTTP token on /summary: status %d, want 200", code)
+	}
 	req, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/api-tokens/"+strconv.FormatInt(created.Token.ID, 10), nil)
 	if resp, err := c.Do(req); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("revoke: %v %v", err, resp.Status)
 	} else {
 		resp.Body.Close()
 	}
+	if code := get(created.Value, "/summary"); code != http.StatusUnauthorized {
+		t.Fatalf("HTTP-revoked token on /summary: status %d, want 401", code)
+	}
 
-	// A revoked token is refused.
-	revTok, revPlain, err := st.CreateAPIToken(ctx, "to-revoke", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RevokeAPIToken(ctx, revTok.ID); err != nil {
-		t.Fatal(err)
-	}
-	if code := get(revPlain, "/summary"); code != http.StatusUnauthorized {
-		t.Fatalf("revoked token: status %d, want 401", code)
-	}
 	// An expired token is refused (expires_at is stored at second
 	// resolution, so a nanosecond TTL is in the past a second later).
 	if _, expPlain, err := st.CreateAPIToken(ctx, "expired", time.Nanosecond); err != nil {

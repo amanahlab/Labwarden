@@ -95,20 +95,34 @@ func TestCertReloaderPicksUpRenewedPair(t *testing.T) {
 		t.Fatalf("MinVersion = %x", cfg.MinVersion)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go r.watch(ctx, 10*time.Millisecond)
+	watchDone := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-watchDone
+	})
+	go func() {
+		defer close(watchDone)
+		r.watch(ctx, 10*time.Millisecond)
+	}()
 
 	// A broken pair is ignored, and reported once rather than on every
 	// tick; the old certificate keeps being served.
 	if err := os.WriteFile(certFile, []byte("not a certificate"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	failDeadline := time.Now().Add(2 * time.Second)
+	for logs.count("reload failed") == 0 {
+		if time.Now().After(failDeadline) {
+			t.Fatal("broken pair reload failure not logged")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
 	if cn := servedCN(t, r); cn != "old" {
 		t.Fatalf("after a broken write, serving %q", cn)
 	}
 	if n := logs.count("reload failed"); n != 1 {
-		t.Fatalf("broken pair reported %d times over 10 ticks, want 1", n)
+		t.Fatalf("broken pair reported %d times, want 1", n)
 	}
 
 	writePair(t, certFile, keyFile, "new")

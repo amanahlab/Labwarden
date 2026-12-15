@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/riverqueue/river"
 
@@ -87,13 +88,30 @@ func TestImageChecks(t *testing.T) {
 	if n, err := q.EnqueueImageChecks(ctx, "docker-1"); err != nil || n != 1 {
 		t.Fatalf("EnqueueImageChecks = %d, %v", n, err)
 	}
+	sub, cancelSub := q.client.Subscribe(river.EventKindJobCompleted)
+	defer cancelSub()
+	waitImageCheckDone := func(what string) {
+		t.Helper()
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case ev := <-sub:
+				if ev.Job != nil && ev.Job.Kind == (ImageCheckArgs{}).Kind() {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
 	if err := q.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the image check", func() bool {
-		l, err := st.ListImages(ctx, store.ImageFilter{}, store.Page{})
-		return err == nil && l.Total == 1 && l.Items[0].Status == "outdated"
-	})
+	waitImageCheckDone("the image check")
+	if l, err := st.ListImages(ctx, store.ImageFilter{}, store.Page{}); err != nil || l.Total != 1 || l.Items[0].Status != "outdated" {
+		t.Fatalf("after first check: %+v, %v", l, err)
+	}
 	if n, _ := q.EnqueueImageChecks(ctx, "docker-1"); n != 0 {
 		t.Errorf("a checked repository was queued again (%d)", n)
 	}
@@ -101,7 +119,10 @@ func TestImageChecks(t *testing.T) {
 	if ok, err := q.EnqueueImageCheckAll(ctx); err != nil || !ok {
 		t.Fatalf("EnqueueImageCheckAll = %v, %v", ok, err)
 	}
-	waitFor(t, "the forced check", func() bool { return len(fc.seen()) >= 2 })
+	waitImageCheckDone("the forced check")
+	if len(fc.seen()) < 2 {
+		t.Fatalf("checker calls = %d, want >= 2", len(fc.seen()))
+	}
 	for _, c := range fc.seen() {
 		if c != "docker.io/library/nginx:1.27" {
 			t.Errorf("checked %q", c)

@@ -254,8 +254,28 @@ func TestSwapWaitsForRunningScans(t *testing.T) {
 	f.s.dbLock.RLock() // a running scan
 	done := make(chan error, 1)
 	go func() { done <- f.s.swapDB(context.Background(), staging) }()
-	time.Sleep(200 * time.Millisecond)
+	// Once swapDB blocks on dbLock.Lock(), TryRLock stops succeeding because
+	// RWMutex blocks new readers behind a waiting writer.
+	lockDeadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			f.s.dbLock.RUnlock()
+			t.Fatalf("swap finished while scan still held RLock (err=%v)", err)
+		default:
+		}
+		if !f.s.dbLock.TryRLock() {
+			break
+		}
+		f.s.dbLock.RUnlock()
+		if time.Now().After(lockDeadline) {
+			f.s.dbLock.RUnlock()
+			t.Fatal("timed out waiting for swapDB to block on dbLock")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if f.live() != liveBuilt {
+		f.s.dbLock.RUnlock()
 		t.Fatal("live DB changed under a running scan")
 	}
 	f.s.dbLock.RUnlock()

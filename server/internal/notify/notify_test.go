@@ -270,22 +270,30 @@ func TestDisabledNotifierDrainsQueue(t *testing.T) {
 }
 
 func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
+	const wantAttempts = 5
 	ts, h := receiver(t, http.StatusInternalServerError)
 	secret := ts.URL + "/hooks/s3cr3t-token"
 	n, st := setup(t, Config{URL: secret, MinSeverity: "Low"})
 	ingest(t, st, store.IngestMeta{Host: "vm-1"}, synth(match("CVE-A", "Critical", "pkg-a", "fixed", false)))
 	ctx := context.Background()
-	for i := 0; i < maxDeliveries; i++ {
+	for i := 1; i <= wantAttempts; i++ {
 		if sent := flush(t, n); sent != 0 {
 			t.Fatalf("flush %d sent %d", i, sent)
 		}
+		rows, err := st.ListPendingAlerts(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRows := 1
+		if i == wantAttempts {
+			wantRows = 0
+		}
+		if len(rows) != wantRows {
+			t.Fatalf("pending rows after attempt %d = %d, want %d", i, len(rows), wantRows)
+		}
 	}
-	if got := drain(h); got != maxDeliveries {
-		t.Fatalf("webhook attempts = %d, want %d", got, maxDeliveries)
-	}
-	rows, _ := st.ListPendingAlerts(ctx, 10)
-	if len(rows) != 0 {
-		t.Fatalf("rows left after %d attempts: %d", maxDeliveries, len(rows))
+	if got := drain(h); got != wantAttempts {
+		t.Fatalf("webhook attempts = %d, want %d", got, wantAttempts)
 	}
 	// Events mention the failure but never the webhook URL or its secret.
 	ev, err := st.ListEvents(ctx, store.EventFilter{Level: []string{"warn"}}, store.Page{Size: 100})
@@ -297,8 +305,52 @@ func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
 			t.Fatalf("webhook URL leaked into event: %q", e.Message)
 		}
 	}
-	if len(ev.Items) == 0 {
-		t.Fatal("no failure event recorded")
+	if len(ev.Items) != wantAttempts {
+		t.Fatalf("failure events = %d, want %d", len(ev.Items), wantAttempts)
+	}
+}
+
+func TestFailedDeliveryRecoversBeforeLimit(t *testing.T) {
+	var attempts int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts <= 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(ts.Close)
+
+	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Low"})
+	ingest(t, st, store.IngestMeta{Host: "vm-1"}, synth(match("CVE-A", "Critical", "pkg-a", "fixed", false)))
+	ctx := context.Background()
+
+	for i := 1; i <= 2; i++ {
+		if sent := flush(t, n); sent != 0 {
+			t.Fatalf("flush %d sent %d, want 0", i, sent)
+		}
+		rows, err := st.ListPendingAlerts(ctx, 10)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("pending rows after failed attempt %d = %d, %v; want 1", i, len(rows), err)
+		}
+	}
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("recovery flush sent %d, want 1", sent)
+	}
+	if attempts != 3 {
+		t.Fatalf("webhook attempts = %d, want 3", attempts)
+	}
+	rows, err := st.ListPendingAlerts(ctx, 10)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("pending rows after recovery = %d, %v; want 0", len(rows), err)
+	}
+	ev, err := st.ListEvents(ctx, store.EventFilter{Level: []string{"warn"}}, store.Page{Size: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.Items) != 2 {
+		t.Fatalf("failure events = %d, want 2", len(ev.Items))
 	}
 }
 
