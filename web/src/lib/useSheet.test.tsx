@@ -19,14 +19,16 @@ function renderSheet(initialEntries: string[], name: string, extraKeys?: readonl
 
 describe("useSheet", () => {
   it("opens via show/showWith with pushed history state and closes via navigate(-1)", () => {
-    const { result } = renderSheet(["/hosts?q=nas"], "edit-host", ["id"])
+    const { result } = renderSheet(["/hosts?q=nas"], "edit-host")
     expect(result.current.sheet.open).toBe(false)
+    const beforeKey = result.current.location.key
 
     // Calling hide while closed is a no-op.
     act(() => {
       result.current.sheet.hide()
     })
     expect(result.current.location.pathname + result.current.location.search).toBe("/hosts?q=nas")
+    expect(result.current.location.key).toBe(beforeKey)
 
     act(() => {
       result.current.sheet.showWith({ id: 42 })
@@ -34,12 +36,15 @@ describe("useSheet", () => {
     expect(result.current.sheet.open).toBe(true)
     expect(result.current.location.search).toBe("?q=nas&sheet=edit-host&id=42")
     expect(result.current.location.state).toEqual({ sheet: "edit-host" })
+    expect(result.current.location.key).not.toBe(beforeKey)
 
     act(() => {
       result.current.sheet.hide()
     })
     expect(result.current.sheet.open).toBe(false)
     expect(result.current.location.search).toBe("?q=nas")
+    expect(result.current.location.key).toBe(beforeKey)
+    expect(result.current.location.state).toBeNull()
   })
 
   it("drops sheet and extraKeys in place when reached via direct URL link", () => {

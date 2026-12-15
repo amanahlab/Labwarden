@@ -84,14 +84,19 @@ describe("useParamsState", () => {
     expect(result.current.params.order).toBe("asc")
 
     act(() => {
-      result.current.params.toggleSort("risk")
+      result.current.params.toggleSort("hosts")
     })
+    expect(result.current.params.sort).toBe("hosts")
     expect(result.current.params.order).toBe("desc")
 
     act(() => {
       result.current.params.toggleSort("hosts")
     })
-    expect(result.current.params.sort).toBe("hosts")
+    expect(result.current.params.order).toBe("asc")
+
+    act(() => {
+      result.current.params.toggleSort("hosts")
+    })
     expect(result.current.params.order).toBe("desc")
   })
 })
