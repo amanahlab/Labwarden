@@ -68,4 +68,53 @@ describe("LoginPage", () => {
     await user.click(submit)
     expect(await screen.findByText("Too many failed attempts; try again later")).toBeInTheDocument()
   })
+
+  it("shows loading state while pending, blocks duplicate submits, and recovers from a failed /auth/me check", async () => {
+    const user = userEvent.setup()
+    let resolveLogin!: (v: { ok: boolean }) => void
+    const postSpy = vi
+      .spyOn(api, "post")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLogin = resolve
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true })
+    const getSpy = vi
+      .spyOn(api, "get")
+      .mockRejectedValueOnce(new ApiError(503, "session check unavailable"))
+      .mockResolvedValueOnce({ authenticated: true, auth_enabled: true })
+    const queryClient = createTestQueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+
+    renderWithProviders(<LoginPage />, { queryClient })
+
+    const input = screen.getByLabelText(/admin password/i)
+    const submit = screen.getByRole("button", { name: "Sign in" })
+
+    await user.type(input, "secret")
+    await user.click(submit)
+
+    await waitFor(() => {
+      expect(submit).toHaveAttribute("data-loading")
+    })
+    expect(submit).toBeDisabled()
+    await user.click(submit)
+    expect(postSpy).toHaveBeenCalledTimes(1)
+
+    resolveLogin({ ok: true })
+    expect(await screen.findByText("session check unavailable")).toBeInTheDocument()
+    expect(submit).not.toHaveAttribute("data-loading")
+    expect(submit).toBeEnabled()
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
+    // Retrying after error succeeds and clears the error alert.
+    await user.click(submit)
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledTimes(1)
+    })
+    expect(getSpy).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText("session check unavailable")).not.toBeInTheDocument()
+  })
 })

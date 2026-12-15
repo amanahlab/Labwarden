@@ -18,6 +18,7 @@ function renderRouteWithError(opts: { throwInRender?: unknown; loader?: () => ne
         path: "/",
         element: opts.throwInRender !== undefined ? <FailingRoute /> : <div />,
         loader: opts.loader,
+        HydrateFallback: () => null,
         errorElement: <RouteError />,
       },
     ],
@@ -41,8 +42,20 @@ describe("RouteError", () => {
       configurable: true,
       value: { ...originalLocation, reload: reloadMock },
     })
-    vi.spyOn(console, "error").mockImplementation(() => {})
-    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const origError = console.error
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      const msg = args.map(String).join(" ")
+      if (
+        msg.includes("Failed to fetch dynamically imported module") ||
+        msg.includes("Importing a module script failed") ||
+        msg.includes("boom: unexpected render failure") ||
+        msg.includes("ErrorBoundary") ||
+        msg.includes("React Router caught")
+      ) {
+        return
+      }
+      origError(...args)
+    })
   })
 
   afterEach(() => {

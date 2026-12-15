@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { MemoryRouter, useLocation } from "react-router"
+import { MemoryRouter, useLocation, useNavigate } from "react-router"
 import { act, renderHook } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import { useSheet } from "@/lib/useSheet"
@@ -12,6 +12,7 @@ function renderSheet(initialEntries: string[], name: string, extraKeys?: readonl
     () => ({
       sheet: useSheet(name, extraKeys),
       location: useLocation(),
+      navigate: useNavigate(),
     }),
     { wrapper: Wrapper },
   )
@@ -47,8 +48,12 @@ describe("useSheet", () => {
     expect(result.current.location.state).toBeNull()
   })
 
-  it("drops sheet and extraKeys in place when reached via direct URL link", () => {
-    const { result } = renderSheet(["/hosts?q=nas&sheet=edit-host&id=42&tab=targets"], "edit-host", ["id", "tab"])
+  it("replaces history in place when closing a directly linked sheet so Back does not reopen it", () => {
+    const { result } = renderSheet(
+      ["/overview", "/hosts?q=nas&sheet=edit-host&id=42&tab=targets"],
+      "edit-host",
+      ["id", "tab"],
+    )
     expect(result.current.sheet.open).toBe(true)
 
     act(() => {
@@ -56,6 +61,13 @@ describe("useSheet", () => {
     })
     expect(result.current.sheet.open).toBe(false)
     expect(result.current.location.pathname + result.current.location.search).toBe("/hosts?q=nas")
+
+    // Because hide() replaced the direct-link entry rather than pushing, Back steps to /overview.
+    act(() => {
+      result.current.navigate(-1)
+    })
+    expect(result.current.location.pathname + result.current.location.search).toBe("/overview")
+    expect(result.current.sheet.open).toBe(false)
   })
 
   it("guards against double-closing before the URL updates", () => {

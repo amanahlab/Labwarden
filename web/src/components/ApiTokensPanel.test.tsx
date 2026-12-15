@@ -55,13 +55,17 @@ describe("ApiTokensPanel", () => {
     expect(screen.queryByRole("button", { name: "Revoke revoked-tok" })).not.toBeInTheDocument()
   })
 
-  it("creates a token, reveals its one-time plaintext value, and clears it on Done", async () => {
+  it("creates a token, refreshes the list, reveals its one-time plaintext value, and clears it on Done", async () => {
     const user = userEvent.setup()
-    vi.spyOn(api, "get").mockResolvedValue([])
-    const postSpy = vi.spyOn(api, "post").mockResolvedValue({
-      token: makeToken({ id: 9, name: "Grafana" }),
-      value: "vxr_test_plaintext_placeholder_value",
-    })
+    let tokens: APIToken[] = []
+    const getSpy = vi.spyOn(api, "get").mockImplementation(() => Promise.resolve([...tokens]))
+    let resolvePost!: (v: { token: APIToken; value: string }) => void
+    const postSpy = vi.spyOn(api, "post").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve
+        }),
+    )
 
     renderWithProviders(<ApiTokensPanel />)
     await screen.findByText("No API tokens")
@@ -75,6 +79,16 @@ describe("ApiTokensPanel", () => {
     expect(createBtn).toBeEnabled()
 
     await user.click(createBtn)
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledTimes(1)
+    })
+    expect(createBtn).toBeDisabled()
+    await user.click(createBtn)
+    expect(postSpy).toHaveBeenCalledTimes(1)
+
+    const createdTok = makeToken({ id: 9, name: "Grafana", prefix: "vxr_9999" })
+    tokens = [createdTok]
+    resolvePost({ token: createdTok, value: "vxr_test_plaintext_placeholder_value" })
 
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith("/api-tokens", { name: "Grafana", ttl_hours: 168 })
@@ -85,6 +99,10 @@ describe("ApiTokensPanel", () => {
     expect(tokenField).toHaveValue("vxr_test_plaintext_placeholder_value")
     expect(screen.getByText(/will not be shown again/i)).toBeInTheDocument()
 
+    // Query invalidation refreshes the table with the newly created token.
+    expect(await screen.findByText("Grafana")).toBeInTheDocument()
+    expect(getSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+
     await user.click(screen.getByRole("button", { name: "Done" }))
     await waitFor(() => {
       expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "closed")
@@ -92,10 +110,38 @@ describe("ApiTokensPanel", () => {
     expect(tokenField).toHaveValue("")
   })
 
-  it("confirms revocation in an alertdialog before calling DELETE /api-tokens/:id", async () => {
+  it("retains input and shows an error toast when token creation fails", async () => {
     const user = userEvent.setup()
-    vi.spyOn(api, "get").mockResolvedValue([makeToken({ id: 7, name: "ci-reader" })])
-    const delSpy = vi.spyOn(api, "del").mockResolvedValue({ ok: true })
+    vi.spyOn(api, "get").mockResolvedValue([])
+    vi.spyOn(api, "post").mockRejectedValueOnce(new ApiError(400, "duplicate name"))
+    const toastSpy = vi.spyOn(toaster, "create").mockImplementation(() => "")
+
+    renderWithProviders(<ApiTokensPanel />)
+    await screen.findByText("No API tokens")
+
+    const nameInput = screen.getByRole("textbox", { name: "Token name" })
+    await user.type(nameInput, "Grafana")
+    await user.click(screen.getByRole("button", { name: /create/i }))
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "error", title: "Could not create API token", description: "duplicate name" }),
+      )
+    })
+    expect(nameInput).toHaveValue("Grafana")
+  })
+
+  it("confirms revocation in an alertdialog, refreshes the list, and reports revocation errors", async () => {
+    const user = userEvent.setup()
+    let tokens: APIToken[] = [makeToken({ id: 7, name: "ci-reader" })]
+    vi.spyOn(api, "get").mockImplementation(() => Promise.resolve([...tokens]))
+    const delSpy = vi
+      .spyOn(api, "del")
+      .mockRejectedValueOnce(new ApiError(500, "revoke failed"))
+      .mockImplementationOnce(() => {
+        tokens = [makeToken({ id: 7, name: "ci-reader", revoked_at: "2026-06-15T00:00:00Z" })]
+        return Promise.resolve({ ok: true })
+      })
     const toastSpy = vi.spyOn(toaster, "create").mockImplementation(() => "")
 
     renderWithProviders(<ApiTokensPanel />)
@@ -108,7 +154,18 @@ describe("ApiTokensPanel", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
     expect(delSpy).not.toHaveBeenCalled()
 
-    // Confirm path revokes and notifies.
+    // Rejected revocation shows error toast and keeps token active.
+    await user.click(trigger)
+    const errDialog = await screen.findByRole("alertdialog")
+    await user.click(within(errDialog).getByRole("button", { name: "Revoke" }))
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "error", title: "Could not revoke API token", description: "revoke failed" }),
+      )
+    })
+    expect(screen.getByText("active")).toBeInTheDocument()
+
+    // Confirm path revokes, invalidates the list, and updates row state to revoked.
     await user.click(trigger)
     const confirmDialog = await screen.findByRole("alertdialog")
     await user.click(within(confirmDialog).getByRole("button", { name: "Revoke" }))
@@ -117,5 +174,7 @@ describe("ApiTokensPanel", () => {
       expect(delSpy).toHaveBeenCalledWith("/api-tokens/7")
     })
     expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "success", title: "API token revoked" }))
+    expect(await screen.findByText("revoked")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Revoke ci-reader" })).not.toBeInTheDocument()
   })
 })

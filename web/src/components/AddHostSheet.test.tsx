@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react"
+import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { api, type AgentCredential, type SystemInfo, type Token } from "@/lib/api"
@@ -7,6 +7,7 @@ import { renderWithProviders } from "@/test/render"
 
 describe("AddHostSheet", () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -96,5 +97,53 @@ describe("AddHostSheet", () => {
     expect(screen.getByText(/with your enrollment token/i)).toBeInTheDocument()
     expect(screen.getByText(/docker-socket-proxy/)).toBeInTheDocument()
     expect(screen.getByRole("status")).toHaveTextContent(/Waiting for the host to enroll/i)
+  })
+
+  it("polls /agent-credentials every 5s on the Install step and pauses when stepping back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const initialCreds: AgentCredential[] = [
+      { id: 1, host: "existing-vm", prefix: "vxa_1111", created_at: "", last_used: "", last_ip: "", enrolled_by: "old" },
+    ]
+    const enrolledCreds: AgentCredential[] = [
+      ...initialCreds,
+      { id: 2, host: "polled-host", prefix: "vxa_3333", created_at: "", last_used: "", last_ip: "", enrolled_by: "tok" },
+    ]
+    let credsCalls = 0
+    vi.spyOn(api, "get").mockImplementation((path) => {
+      if (path === "/system") return Promise.resolve({ install_sha256: "abc123sha" } as SystemInfo)
+      if (path === "/agent-credentials") {
+        credsCalls++
+        // Call 1 = before snapshot; Call 2 = initial step-2 fetch (still unchanged); Call 3+ = polled enrollment.
+        return Promise.resolve(credsCalls <= 2 ? initialCreds : enrolledCreds)
+      }
+      return Promise.resolve([])
+    })
+
+    renderWithProviders(<AddHostSheet />, { initialEntries: ["/hosts?sheet=add-host"] })
+    expect(await screen.findByText("Add a host")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: /next/i }))
+    await user.click(screen.getByRole("button", { name: "Skip this step" }))
+
+    const status = await screen.findByRole("status")
+    expect(status).toHaveTextContent(/Waiting for the host to enroll/i)
+    expect(credsCalls).toBe(2)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    await waitFor(() => {
+      expect(status).toHaveTextContent(/polled-host enrolled/i)
+    })
+    expect(credsCalls).toBeGreaterThanOrEqual(3)
+
+    await user.click(screen.getByRole("button", { name: /back/i }))
+    const callsAfterBack = credsCalls
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(credsCalls).toBe(callsAfterBack)
   })
 })

@@ -80,7 +80,14 @@ function makeRule(overrides: Partial<TriageRule> = {}): TriageRule {
 }
 
 describe("TriageFields", () => {
-  it("updates scope, status, custom expiration validation, and note", async () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("updates scope, status, UTC-boundary custom expiration validation, and note", async () => {
+    // 23:30 UTC on 2026-06-15 is already 2026-06-16 in UTC+14 and still 2026-06-15 in UTC-7.
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(Date.parse("2026-06-15T23:30:00.000Z"))
     const user = userEvent.setup()
     const onChange = vi.fn()
     renderWithProviders(<ControlledTriageFields onChange={onChange} />)
@@ -90,13 +97,22 @@ describe("TriageFields", () => {
     await user.selectOptions(screen.getByRole("combobox", { name: "Expiration" }), "custom")
 
     const dateInput = screen.getByLabelText("Custom expiration date")
-    await user.type(dateInput, "2020-01-01")
+    expect(dateInput).toHaveAttribute("min", "2026-06-15")
+
+    // Yesterday in UTC is rejected.
+    await user.type(dateInput, "2026-06-14")
     expect(screen.getByText("Choose today or a future date (expires at 23:59 UTC).")).toBeInTheDocument()
 
+    // Today in UTC is accepted (expires at 23:59 UTC).
     await user.clear(dateInput)
-    await user.type(dateInput, "2099-01-01")
+    await user.type(dateInput, "2026-06-15")
     expect(screen.queryByText("Choose today or a future date (expires at 23:59 UTC).")).not.toBeInTheDocument()
     expect(screen.getByText(/revert to open/i)).toBeInTheDocument()
+
+    // Tomorrow in UTC is accepted.
+    await user.clear(dateInput)
+    await user.type(dateInput, "2026-06-16")
+    expect(screen.queryByText("Choose today or a future date (expires at 23:59 UTC).")).not.toBeInTheDocument()
 
     await user.type(screen.getByRole("textbox", { name: "Note" }), "Ticket #42")
 
@@ -104,7 +120,7 @@ describe("TriageFields", () => {
       scope: "host:7",
       status: "ignored",
       expiryPreset: "custom",
-      customExpiry: "2099-01-01",
+      customExpiry: "2026-06-16",
       note: "Ticket #42",
     })
   })
