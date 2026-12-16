@@ -47,13 +47,20 @@ jobs:
       - run: |
           docker compose -f docker-compose.yml config -q
           if grep -n 'build:' docker-compose.yml; then echo "docker-compose.yml must not build" >&2; exit 1; fi
-      # Tests and govulncheck must see the Go that builds the release. Dependabot
-      # bumps the Dockerfile only; a golang PR stays red until go.sh matches.
+      # Tests, govulncheck and docs builds must use the same Go and Node images
+      # as the Dockerfile. Dependabot bumps the Dockerfile only; a toolchain PR
+      # stays red until scripts/go.sh and scripts/docs.sh match.
       - run: |
           want=$(grep -o 'golang:[^ ]*@sha256:[0-9a-f]*' Dockerfile)
           have=$(grep -o 'golang:[^ ]*@sha256:[0-9a-f]*' scripts/go.sh)
           if [ -z "$want" ] || [ "$want" != "$have" ]; then
             echo "::error::scripts/go.sh must use the Dockerfile's Go image ($want), not '$have'"
+            exit 1
+          fi
+          want=$(grep -o 'node:[^ ]*@sha256:[0-9a-f]*' Dockerfile)
+          have=$(grep -o 'node:[^ ]*@sha256:[0-9a-f]*' scripts/docs.sh)
+          if [ -z "$want" ] || [ "$want" != "$have" ]; then
+            echo "::error::scripts/docs.sh must use the Dockerfile's Node image ($want), not '$have'"
             exit 1
           fi
       - id: version

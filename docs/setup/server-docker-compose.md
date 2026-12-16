@@ -62,7 +62,7 @@ All settings go in `.env`. Apply changes with `docker compose up -d`.
 | `LABWARDEN_METRICS`, `LABWARDEN_METRICS_TOKEN` | Set `LABWARDEN_METRICS=bearer` to expose Prometheus metrics on `GET /metrics` behind `Authorization: Bearer` (using a `vxr_` API token from Settings or an optional dedicated `LABWARDEN_METRICS_TOKEN`). |
 | `LABWARDEN_EOL_CHECK` | Weekly OS support date refresh from `endoflife.date` (default `true`). Set `false` for air-gapped installs to use the embedded snapshot only. |
 
-The full list is in the README under **Server configuration**.
+The full list is in [Server Configuration](../reference/server-configuration.md).
 
 ## HTTPS without a reverse proxy
 

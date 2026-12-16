@@ -1,0 +1,163 @@
+/* LabWarden documentation theme tokens (docs/brand/GUIDELINES.md & web/src/theme.ts).
+ * Signal (#FF5A1F) is reserved strictly for the logo diamond and KEV markers;
+ * never use it for accents, buttons, callouts, or hyperlinks.
+ */
+
+:root {
+  --vp-font-family-base: 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Surfaces: Paper canvas for chrome/sidebar, crisp white for content */
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #f4f2ee;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #f4f2ee;
+
+  /* Text: Ink primary, Slate secondary */
+  --vp-c-text-1: #111418;
+  --vp-c-text-2: #5b6573;
+  --vp-c-text-3: #717b89;
+
+  /* Hairline borders */
+  --vp-c-border: #e2dfd9;
+  --vp-c-divider: #e8e5df;
+  --vp-c-gutter: #e8e5df;
+
+  /* Links stay blue so they read as links; inline code stays ink */
+  --vp-c-brand-1: #2a78d6;
+  --vp-c-brand-2: #1f64b8;
+  --vp-c-brand-3: #1b569e;
+  --vp-c-brand-soft: rgba(42, 120, 214, 0.12);
+  --vp-code-color: #111418;
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-bg: #111418;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-hover-bg: #272d36;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-button-brand-active-bg: #111418;
+
+  --vp-button-alt-border: #d5d1c9;
+  --vp-button-alt-text: #111418;
+  --vp-button-alt-bg: #ffffff;
+  --vp-button-alt-hover-border: #b8b3a8;
+  --vp-button-alt-hover-text: #111418;
+  --vp-button-alt-hover-bg: #f4f2ee;
+
+  --vp-home-hero-name-color: #111418;
+  --vp-home-hero-name-background: none;
+  --vp-home-hero-image-background-image: none;
+  --vp-home-hero-image-filter: none;
+
+  --vp-nav-logo-height: 28px;
+}
+
+.dark {
+  /* Surfaces: #0A0C0F ground for sidebar/topbar, Ink (#111418) for content */
+  --vp-c-bg: #111418;
+  --vp-c-bg-alt: #0a0c0f;
+  --vp-c-bg-elv: #161a20;
+  --vp-c-bg-soft: #181c22;
+
+  --vp-c-text-1: #f4f5f7;
+  --vp-c-text-2: #a1a8b3;
+  --vp-c-text-3: #7d8590;
+
+  --vp-c-border: #252b34;
+  --vp-c-divider: #222730;
+  --vp-c-gutter: #1f242c;
+
+  --vp-c-brand-1: #5ca2f5;
+  --vp-c-brand-2: #7ab5f8;
+  --vp-c-brand-3: #3987e5;
+  --vp-c-brand-soft: rgba(92, 162, 245, 0.14);
+  --vp-code-color: #f4f5f7;
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #111418;
+  --vp-button-brand-bg: #ffffff;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #111418;
+  --vp-button-brand-hover-bg: #e5e7eb;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #111418;
+  --vp-button-brand-active-bg: #ffffff;
+
+  --vp-button-alt-border: #2e3540;
+  --vp-button-alt-text: #f4f5f7;
+  --vp-button-alt-bg: #111418;
+  --vp-button-alt-hover-border: #434d5d;
+  --vp-button-alt-hover-text: #ffffff;
+  --vp-button-alt-hover-bg: #1a1f27;
+
+  --vp-home-hero-name-color: #f4f5f7;
+}
+
+/* Keep the horizontal lockup at >= 120 px with comfortable breathing room */
+.VPNavBarTitle .logo {
+  height: 28px;
+  min-width: 120px;
+  width: auto;
+}
+
+@media (min-width: 768px) and (max-width: 959px) {
+  .VPNavBarMenuLink {
+    padding: 0 8px;
+  }
+
+  .VPNavBarSearch {
+    padding-left: 12px;
+  }
+}
+
+/* Flat cards with hairline borders and 12 px radius (GUIDELINES.md section 8) */
+.VPFeature {
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-border);
+  box-shadow: none;
+}
+
+.VPButton {
+  border-radius: 8px;
+}
+
+/* Overview screenshot frame on the landing page */
+.lw-screenshot {
+  margin: 24px auto 40px;
+  max-width: 1152px;
+  padding: 0 24px;
+}
+
+@media (min-width: 640px) {
+  .lw-screenshot {
+    padding: 0 48px;
+  }
+}
+
+@media (min-width: 960px) {
+  .lw-screenshot {
+    padding: 0 64px;
+  }
+}
+
+.lw-screenshot img {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-border);
+}
+
+.lw-screenshot .lw-only-dark {
+  display: none;
+}
+
+.dark .lw-screenshot .lw-only-light {
+  display: none;
+}
+
+.dark .lw-screenshot .lw-only-dark {
+  display: block;
+}
