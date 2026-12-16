@@ -6,10 +6,14 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
+
+var initSQLiteOnce sync.Once
 
 // Store wraps a single-writer SQLite database plus a reader pool.
 type Store struct {
@@ -19,28 +23,54 @@ type Store struct {
 	onIngest func(IngestMeta, *IngestResult)
 }
 
-func Open(path string) (*Store, error) {
+func sqliteDSN(path string, readOnly bool) string {
 	q := url.Values{}
-	for _, p := range []string{"journal_mode(WAL)", "busy_timeout(10000)", "foreign_keys(1)", "synchronous(NORMAL)"} {
-		q.Add("_pragma", p)
+	q.Set("_busy_timeout", "10000")
+	q.Set("_dqs", "false")
+	q.Set("_defensive", "true")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	if readOnly {
+		q.Set("mode", "ro")
+		q.Set("_query_only", "1")
+		q.Add("_pragma", "cache_size(-8000)")
+	} else {
+		q.Set("_journal_mode", "WAL")
+		q.Set("_foreign_keys", "1")
+		q.Set("_synchronous", "NORMAL")
+		q.Set("_txlock", "immediate")
+		q.Add("_pragma", "cache_size(-16000)")
 	}
-	dsn := "file:" + path + "?" + q.Encode()
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: q.Encode()}
+	return u.String()
+}
 
-	w, err := sql.Open("sqlite", dsn)
+func Open(path string) (*Store, error) {
+	initSQLiteOnce.Do(func() {
+		_, _ = sqlite.Fdatasync(true)
+	})
+
+	w, err := sql.Open("sqlite", sqliteDSN(path, false))
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
+	w.SetMaxIdleConns(1)
 	if err := migrate(w); err != nil {
 		w.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	r, err := sql.Open("sqlite", dsn+"&mode=ro")
+	r, err := sql.Open("sqlite", sqliteDSN(path, true))
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
 	r.SetMaxOpenConns(8)
+	r.SetMaxIdleConns(8)
+	if err := r.Ping(); err != nil {
+		r.Close()
+		w.Close()
+		return nil, err
+	}
 	return &Store{w: w, r: r}, nil
 }
 

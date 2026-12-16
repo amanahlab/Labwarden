@@ -2241,3 +2241,101 @@ func TestCentralTargetLifecycle(t *testing.T) {
 		t.Fatalf("GetCentralTarget after delete: err = %v, want ErrNoRows", err)
 	}
 }
+
+func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "dir #1 %20?q")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "labwarden.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	defer st.Close()
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("db file not created at exact URI-encoded path %q: %v", dbPath, err)
+	}
+
+	var mode string
+	var busy, fk, syncMode, tempStore, cacheSize int
+	if err := st.w.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("writer journal_mode = %q (%v), want wal", mode, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 10000 {
+		t.Fatalf("writer busy_timeout = %d (%v), want 10000", busy, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("writer foreign_keys = %d (%v), want 1", fk, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
+		t.Fatalf("writer synchronous = %d (%v), want 1", syncMode, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("writer temp_store = %d (%v), want 2 (MEMORY)", tempStore, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil || cacheSize != -16000 {
+		t.Fatalf("writer cache_size = %d (%v), want -16000", cacheSize, err)
+	}
+	// _dqs=false rejects double-quoted string literals.
+	var dqsTest string
+	if err := st.w.QueryRowContext(ctx, `SELECT "not_a_column"`).Scan(&dqsTest); err == nil {
+		t.Fatalf("expected _dqs=false to reject double-quoted string literal, got %q", dqsTest)
+	}
+	// _defensive=true turns PRAGMA writable_schema=ON into a no-op.
+	if _, err := st.w.ExecContext(ctx, `PRAGMA writable_schema = ON`); err != nil {
+		t.Fatalf("PRAGMA writable_schema: %v", err)
+	}
+	var writable int
+	if err := st.w.QueryRowContext(ctx, `PRAGMA writable_schema`).Scan(&writable); err != nil || writable != 0 {
+		t.Fatalf("writer writable_schema = %d (%v), want 0 (_defensive=true)", writable, err)
+	}
+
+	// Reader PRAGMAs and read-only enforcement.
+	var qOnly, rBusy, rTemp, rCache int
+	if err := st.r.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&qOnly); err != nil || qOnly != 1 {
+		t.Fatalf("reader query_only = %d (%v), want 1", qOnly, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&rBusy); err != nil || rBusy != 10000 {
+		t.Fatalf("reader busy_timeout = %d (%v), want 10000", rBusy, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&rTemp); err != nil || rTemp != 2 {
+		t.Fatalf("reader temp_store = %d (%v), want 2", rTemp, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&rCache); err != nil || rCache != -8000 {
+		t.Fatalf("reader cache_size = %d (%v), want -8000", rCache, err)
+	}
+	if _, err := st.r.ExecContext(ctx, `INSERT INTO events(ts, level, source, message) VALUES ('2026-01-01T00:00:00Z','info','test','ro')`); err == nil {
+		t.Fatal("expected write on reader pool to fail")
+	}
+
+	// Reader pool keeps >2 idle connections after parallel bursts (SetMaxIdleConns(8)).
+	const conns = 6
+	ready := make(chan struct{}, conns)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(conns)
+	for range conns {
+		go func() {
+			defer wg.Done()
+			c, err := st.r.Conn(ctx)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			var one int
+			_ = c.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+			ready <- struct{}{}
+			<-release
+		}()
+	}
+	for range conns {
+		<-ready
+	}
+	close(release)
+	wg.Wait()
+	if idle := st.r.Stats().Idle; idle < conns {
+		t.Fatalf("reader idle conns = %d, want >= %d (SetMaxIdleConns(8))", idle, conns)
+	}
+}
