@@ -78,7 +78,7 @@ check_web() {
     _pct=$(awk '/^Statements[[:space:]]*:/ { sub(/^.*:[[:space:]]*/, ""); sub(/%.*$/, ""); print; exit }' "$_out")
     rm -f "$_out"
     _out=""
-    check_floor "Web" "$_pct" "${WEB_COVERAGE_MIN:-10}"
+    check_floor "Web" "$_pct" "${WEB_COVERAGE_MIN:-24}"
   else
     scripts/npm.sh test
   fi
