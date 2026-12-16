@@ -242,7 +242,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if m.Rematch {
 		kind = "rematch"
 	}
-	if len(fresh) > 0 {
+	if len(fresh) > 0 && s.notifyEnabled.Load() {
 		pstmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, kev,
 			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
@@ -267,14 +267,16 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	// image_id prefix when started from a bare ID. Sibling containers
 	// sharing the scanned image_id (deduplicated to one scan by the agent)
 	// point at the same target.
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE container_images SET target_id = ?
-		WHERE host_id = ? AND (
-		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
-		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
-		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
-		targetID, hostID, targetName, targetName, hostID, targetName, targetName); err != nil {
-		return nil, fmt.Errorf("link container images: %w", err)
+	if rep.TargetType() != "filesystem" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE container_images SET target_id = ?
+			WHERE host_id = ? AND (
+			  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
+			  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
+			    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
+			targetID, hostID, targetName, targetName, hostID, targetName, targetName); err != nil {
+			return nil, fmt.Errorf("link container images: %w", err)
+		}
 	}
 	// Only the latest two scans per target keep their findings (current + diff base).
 	if _, err := tx.ExecContext(ctx, `
@@ -292,12 +294,10 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 			return nil, fmt.Errorf("record target sbom: %w", err)
 		}
 	}
-	if err := refreshDaily(ctx, tx); err != nil {
-		return nil, fmt.Errorf("daily stats: %w", err)
-	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.markDailyDirty()
 	res := &IngestResult{HostID: hostID, TargetID: targetID, ScanID: scanID, Target: targetName,
 		Findings: len(findings), New: newCount, Fixed: fixedCount, NeedsPackageIndex: needsPackageIndex, NewFindings: fresh}
 	if s.onIngest != nil {
@@ -398,12 +398,15 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 				hostID, hostID); err != nil {
 				return 0, err
 			}
-			if err := refreshDaily(ctx, tx); err != nil {
-				return 0, err
-			}
 		}
 	}
-	return retired, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if retired > 0 {
+		s.markDailyDirty()
+	}
+	return retired, nil
 }
 
 // refreshDaily snapshots today's active exposure for trend charts.

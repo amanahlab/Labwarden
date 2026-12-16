@@ -211,7 +211,8 @@ func (s *Store) SetTriageRule(ctx context.Context, vulnID string, sc TriageScope
 	if err := applyTriage(ctx, s.w, vulnID, sc, status, note, exp); err != nil {
 		return err
 	}
-	return s.RefreshDaily(ctx)
+	s.markDailyDirty()
+	return nil
 }
 
 // SetTriage records a global (hostID 0) or per-host triage decision.
@@ -262,7 +263,8 @@ func (s *Store) BulkSetTriage(ctx context.Context, vulnIDs []string, sc TriageSc
 	if err := tx.Commit(); err != nil {
 		return 0, skipped, err
 	}
-	return applied, skipped, s.RefreshDaily(ctx)
+	s.markDailyDirty()
+	return applied, skipped, nil
 }
 
 const triageRuleCols = `r.id, r.vuln_id, COALESCE(v.severity,''), COALESCE(v.kev,0), r.scope, r.host_id, r.target_id, r.grp,
@@ -376,7 +378,8 @@ func (s *Store) DeleteTriageRule(ctx context.Context, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return s.RefreshDaily(ctx)
+	s.markDailyDirty()
+	return nil
 }
 
 // SuppressedVulnsForTarget returns the vulnerabilities an active rule marks

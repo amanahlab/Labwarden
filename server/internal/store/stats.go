@@ -168,6 +168,9 @@ func (s *Store) Trends(ctx context.Context, days int) ([]DailyStat, error) {
 	if days < 1 || days > 365 {
 		days = 30
 	}
+	if err := s.RefreshDailyIfDirty(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.r.QueryContext(ctx, `SELECT day, critical, high, medium, low, negligible, unknown, total, fixable, hosts, kev
 		FROM stats_daily WHERE day >= date('now', ?) ORDER BY day`, "-"+itoa(days)+" days")
 	if err != nil {

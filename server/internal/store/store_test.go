@@ -2444,3 +2444,50 @@ func TestOpenRelativePath(t *testing.T) {
 		t.Fatalf("Ping: %v", err)
 	}
 }
+
+func TestStatsDailyDeferredAndFreshOnTrends(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-daily", Kind: "vm"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM stats_daily`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("stats_daily rows right after IngestReport = %d, want 0 (deferred off write tx)", rows)
+	}
+	trends, err := s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Hosts != 1 || trends[0].Total == 0 {
+		t.Fatalf("Trends after ingest = %+v, %v", trends, err)
+	}
+	before := trends[0].Total
+
+	// Triage marks dirty without updating synchronously; Trends refreshes on demand.
+	vid := res.NewFindings[0].VulnID
+	if err := s.SetTriageRule(ctx, vid, TriageScope{Scope: "global"}, "ignored", "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	var staleTotal int
+	if err := s.r.QueryRowContext(ctx, `SELECT total FROM stats_daily`).Scan(&staleTotal); err != nil {
+		t.Fatal(err)
+	}
+	if staleTotal != before {
+		t.Fatalf("stats_daily updated synchronously on SetTriageRule: %d -> %d", before, staleTotal)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Total >= before {
+		t.Fatalf("Trends after triage = %+v (before=%d), %v", trends, before, err)
+	}
+
+	// DeleteHost also refreshes via Trends.
+	if err := s.DeleteHost(ctx, res.HostID); err != nil {
+		t.Fatal(err)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Hosts != 0 || trends[0].Total != 0 {
+		t.Fatalf("Trends after DeleteHost = %+v, %v", trends, err)
+	}
+}
