@@ -131,7 +131,7 @@ docker run -d --name labwarden-agent --restart unless-stopped \
   --cpu-shares 256 \
   -v /var/run/docker.sock:/var/run/docker.sock:ro -v labwarden-agent-db:/var/lib/labwarden \
   -e LABWARDEN_URL=http://labwarden.lan:8080 -e LABWARDEN_TOKEN=<token> -e LABWARDEN_HOST=$(hostname) \
-  ghcr.io/amanahlab/labwarden-agent:0.5.0@sha256:f0d986f650086000ac36bfb198f3382a9731033d8eb82a8162347669c4000184
+  ghcr.io/coronas2k/labwarden-agent:0.6.0@sha256:9e442e6a7a648484376054db61bb750789b0acfed4a9612e472e4a81549cdb7f
 ```
 
 With a self-signed dashboard certificate, download the installer with `curl --cacert ca.pem …` and pass `LABWARDEN_CA_FILE=ca.pem` to it; it keeps a copy in `/etc/labwarden/ca.pem`. Docker agents take `LABWARDEN_CA_FILE` with the file mounted in.
