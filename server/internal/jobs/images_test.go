@@ -10,8 +10,8 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/amanahlab/labwarden/server/internal/registry"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // fakeChecker says every tag is at digest "b", with 9.9 newer.

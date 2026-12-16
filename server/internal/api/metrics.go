@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/metrics"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/metrics"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // metricsHandler serves the Prometheus text exposition. It sits on the root

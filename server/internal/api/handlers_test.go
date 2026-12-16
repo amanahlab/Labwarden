@@ -16,12 +16,12 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/jobs"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/registry"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/jobs"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 func doJSON(t *testing.T, c *http.Client, method, url, body string, out any) int {

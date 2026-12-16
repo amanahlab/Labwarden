@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amanahlab/labwarden/agent"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/agent"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 func postAgent(t *testing.T, ts *httptest.Server, tok, path, body string) (int, map[string]any) {

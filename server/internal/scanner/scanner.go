@@ -19,9 +19,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/grype"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 type Scanner struct {

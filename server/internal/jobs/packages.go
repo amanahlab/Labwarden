@@ -7,8 +7,8 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/amanahlab/labwarden/server/internal/packages"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/packages"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 type IndexPackagesArgs struct {

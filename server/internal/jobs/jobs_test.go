@@ -18,12 +18,12 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/grype"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // fakeGrype has a current DB (see writeFakeDB) and answers every scan with the

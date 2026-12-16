@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // fakeGrype logs each call as "<auto-update> <cache dir> <args>". "db update"

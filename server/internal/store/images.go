@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/amanahlab/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/registry"
 )
 
 // ContainerImage is one running container and the image it runs, as an agent

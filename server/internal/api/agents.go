@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // Agents enroll once with a shared enrollment token and get a credential

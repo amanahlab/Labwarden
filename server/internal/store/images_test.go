@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amanahlab/labwarden/server/internal/grype"
-	"github.com/amanahlab/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/registry"
 )
 
 func TestReplaceHostImagesAndList(t *testing.T) {

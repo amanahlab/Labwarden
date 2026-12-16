@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The packages are public: no registry login.
       - env:
-          IMAGE: ghcr.io/amanahlab/${{ matrix.image }}:latest
+          IMAGE: ghcr.io/coronas2k/${{ matrix.image }}:latest
         run: |
           version=$(sed -n 's/^ARG GRYPE_VERSION=//p' Dockerfile)
           digest=$(sed -n 's/^ARG GRYPE_DIGEST=//p' Dockerfile)

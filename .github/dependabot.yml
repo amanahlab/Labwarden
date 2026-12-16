@@ -5,7 +5,7 @@
 # deliberately vulnerable (rule 5). Not covered, by design, and bumped by hand:
 # Grype and Syft (ARG-driven FROM lines, bumped together), the Syft sums in
 # agent/install.sh, govulncheck in scripts/test.sh, the tag-only helper images
-# in scripts/, our own ghcr.io/amanahlab images (the post-release pin PR) and
+# in scripts/, our own ghcr.io/coronas2k images (the post-release pin PR) and
 # the agent snippets in web/src/lib/agent.ts.
 #
 # Commit prefixes decide releases (release-please.yml): what ships in our images
@@ -51,7 +51,7 @@ updates:
       prefix: chore
     ignore:
       # Pinned by the post-release PR, together with the README and docs.
-      - dependency-name: "ghcr.io/amanahlab/*"
+      - dependency-name: "ghcr.io/coronas2k/*"
       # Built locally by docker-compose.dev.yml, not pulled.
       - dependency-name: "labwarden*"
 

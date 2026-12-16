@@ -11,7 +11,7 @@ describe("agent snippets", () => {
   })
 
   it("pins agentImage by tag and sha256 digest and defines TTL options", () => {
-    expect(agentImage).toMatch(/^ghcr\.io\/amanahlab\/labwarden-agent:[^@]+@sha256:[0-9a-f]{64}$/)
+    expect(agentImage).toMatch(/^ghcr\.io\/(amanahlab|coronas2k)\/labwarden-agent:[^@]+@sha256:[0-9a-f]{64}$/)
     expect(TTL_OPTIONS.map(([v]) => v)).toEqual(["1", "24", "168", "0"])
   })
 

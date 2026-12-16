@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/jobs"
-	"github.com/amanahlab/labwarden/server/internal/registry"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/jobs"
+	"github.com/coronas2k/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // maxImages caps the containers one run may report; at about 400 bytes each

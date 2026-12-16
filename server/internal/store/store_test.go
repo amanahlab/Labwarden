@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/grype"
 )
 
 func openTest(t *testing.T) *Store {

@@ -18,7 +18,7 @@ name: release
 # every host to one architecture.
 #
 # Both indexes get a signed SLSA build provenance attestation (actions/attest),
-# which users check with: gh attestation verify oci://<image>@<digest> --repo amanahlab/Labwarden
+# which users check with: gh attestation verify oci://<image>@<digest> --repo coronas2k/labwarden
 
 on:
   push:
@@ -64,21 +64,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Image names are lowercase on purpose: the repository is amanahlab/Labwarden.
+      # Image names are lowercase on purpose: the repository is coronas2k/labwarden.
       # Tags: X.Y.Z, X.Y and latest (flavor latest=auto adds it for a release
       # tag, not for a pre-release such as v1.2.0-rc.1). The OCI labels include
       # org.opencontainers.image.source, which links the package to the repo.
       - id: meta-server
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/amanahlab/labwarden
+          images: ghcr.io/coronas2k/labwarden
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       - id: meta-agent
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/amanahlab/labwarden-agent
+          images: ghcr.io/coronas2k/labwarden-agent
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -99,7 +99,7 @@ jobs:
       # a platform digest would lock Docker hosts to one architecture.
       - id: agent-image
         env:
-          REF: ghcr.io/amanahlab/labwarden-agent:${{ steps.meta-agent.outputs.version }}
+          REF: ghcr.io/coronas2k/labwarden-agent:${{ steps.meta-agent.outputs.version }}
           DIGEST: ${{ steps.agent.outputs.digest }}
         run: |
           index=$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest}}' |
@@ -111,7 +111,7 @@ jobs:
           echo "image=$REF@$DIGEST" >> "$GITHUB_OUTPUT"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ghcr.io/amanahlab/labwarden-agent
+          subject-name: ghcr.io/coronas2k/labwarden-agent
           subject-digest: ${{ steps.agent.outputs.digest }}
           push-to-registry: true
       - id: server
@@ -130,7 +130,7 @@ jobs:
       # Same check as for the agent; the index digest is what users pin.
       - id: server-image
         env:
-          REF: ghcr.io/amanahlab/labwarden:${{ steps.meta-server.outputs.version }}
+          REF: ghcr.io/coronas2k/labwarden:${{ steps.meta-server.outputs.version }}
           DIGEST: ${{ steps.server.outputs.digest }}
         run: |
           index=$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest}}' |
@@ -142,7 +142,7 @@ jobs:
           echo "image=$REF@$DIGEST" >> "$GITHUB_OUTPUT"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ghcr.io/amanahlab/labwarden
+          subject-name: ghcr.io/coronas2k/labwarden
           subject-digest: ${{ steps.server.outputs.digest }}
           push-to-registry: true
 
@@ -261,8 +261,8 @@ jobs:
           fi
 
           ref='[^@"[:space:]]+@sha256:[0-9a-f]{64}'
-          sed -i -E "s#ghcr\.io/amanahlab/labwarden:$ref#$SERVER#g" docker-compose.yml
-          sed -i -E "s#ghcr\.io/amanahlab/labwarden-agent:$ref#$AGENT#g" \
+          sed -i -E "s#ghcr\.io/(amanahlab|coronas2k)/labwarden:$ref#$SERVER#g" docker-compose.yml
+          sed -i -E "s#ghcr\.io/(amanahlab|coronas2k)/labwarden-agent:$ref#$AGENT#g" \
             README.md docs/setup/agent-docker.md web/src/lib/agent.ts
           # Every file must now hold the new pin: a file that lost its old
           # pin (moved, reworded) is a pin this job would silently skip.

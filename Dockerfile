@@ -19,8 +19,8 @@ COPY web/ ./
 # agent snippets of a release name its own agent. Empty: the pin in web/src/lib/agent.ts.
 ARG AGENT_IMAGE=
 RUN case "$AGENT_IMAGE" in \
-      ""|ghcr.io/amanahlab/labwarden-agent:*@sha256:*) ;; \
-      *) echo "AGENT_IMAGE must be ghcr.io/amanahlab/labwarden-agent:<tag>@sha256:<digest>" >&2; exit 1 ;; \
+      ""|ghcr.io/coronas2k/labwarden-agent:*@sha256:*) ;; \
+      *) echo "AGENT_IMAGE must be ghcr.io/coronas2k/labwarden-agent:<tag>@sha256:<digest>" >&2; exit 1 ;; \
     esac \
     && VITE_AGENT_IMAGE="$AGENT_IMAGE" npm run build
 

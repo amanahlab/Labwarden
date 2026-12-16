@@ -1,4 +1,4 @@
-module github.com/amanahlab/labwarden
+module github.com/coronas2k/labwarden
 
 go 1.27
 
