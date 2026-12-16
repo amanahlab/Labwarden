@@ -261,8 +261,8 @@ jobs:
           fi
 
           ref='[^@"[:space:]]+@sha256:[0-9a-f]{64}'
-          sed -i -E "s#ghcr\.io/(amanahlab|coronas2k)/labwarden:$ref#$SERVER#g" docker-compose.yml
-          sed -i -E "s#ghcr\.io/(amanahlab|coronas2k)/labwarden-agent:$ref#$AGENT#g" \
+          sed -i -E "s#ghcr\.io/coronas2k/labwarden:$ref#$SERVER#g" docker-compose.yml
+          sed -i -E "s#ghcr\.io/coronas2k/labwarden-agent:$ref#$AGENT#g" \
             README.md docs/setup/agent-docker.md web/src/lib/agent.ts
           # Every file must now hold the new pin: a file that lost its old
           # pin (moved, reworded) is a pin this job would silently skip.
