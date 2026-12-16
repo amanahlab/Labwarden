@@ -2,7 +2,7 @@
 
 This page explains how LabWarden protects your dashboard, your hosts and the data that moves between them. It is for people who run LabWarden, so it describes what each safeguard does for you and what you need to set up yourself, without going deep into the code.
 
-To report a vulnerability, see [SECURITY.md](https://github.com/coronas2k/labwarden/blob/main/SECURITY.md). For step-by-step hardening guides, see [Setup & Deployment](setup/README.md).
+To report a vulnerability, see [SECURITY.md](https://github.com/coronas2k/labwarden/blob/main/SECURITY.md). For step-by-step hardening guides, see [Setup & Deployment](./setup/).
 
 ## The big picture
 

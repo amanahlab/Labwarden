@@ -34,7 +34,7 @@ export default defineConfig({
     },
 
     nav: [
-      { text: 'Getting Started', link: '/getting-started/quick-start' },
+      { text: 'Start', link: '/getting-started/quick-start' },
       { text: 'Setup', link: '/setup/' },
       { text: 'Guides', link: '/guides/alerts-and-digests' },
       { text: 'Reference', link: '/reference/server-configuration' },

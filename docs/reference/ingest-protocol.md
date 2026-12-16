@@ -24,7 +24,7 @@ Exchanges a valid enrollment token (`vxe_…`) for a per-host credential (`vxa_�
 - **Auth:** `Authorization: Bearer <enrollment-token>`
 - **Body:** `{ "host": "<hostname>" }` (`host` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 - **Responses:**
-  - `200 OK` — returns the new host credential (`vxa_…`), which the agent stores in `/var/lib/labwarden/credential` (mode `0600`).
+  - `201 Created` — returns `{"host": "<hostname>", "credential": "vxa_…"}`, which the agent stores in `/var/lib/labwarden/credential` (mode `0600`).
   - `401 Unauthorized` — missing, invalid, revoked, expired, or exhausted enrollment token.
   - `409 Conflict` — that host name already holds an active credential. Reset it on the host's page before re-enrolling.
   - `429 Too Many Requests` — client IP is temporarily locked out after repeated bad enrollment attempts.

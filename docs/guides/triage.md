@@ -15,7 +15,7 @@ Not every vulnerability reported by a scanner requires immediate patching — a 
 
 Every triage rule targets one vulnerability ID (CVE or GHSA) and applies to one of four scopes, from broadest to narrowest:
 
-1. **Global** (`all hosts`) — applies across your entire fleet.
+1. **Global** (`global`) — applies across your entire fleet.
 2. **Group** (`group`) — applies only to hosts in a specific host group (for example `lab` vs `prod`).
 3. **Host** (`host`) — applies to all targets on one host.
 4. **Target** (`target`) — applies only to one scan target (such as a single container image or filesystem path).
@@ -27,7 +27,7 @@ When multiple rules match a finding, the most specific active rule wins.
 Attach an optional **expiry date** (`YYYY-MM-DD`, evaluated in UTC) when creating a rule. Once the date passes:
 
 - The rule stops suppressing the finding automatically.
-- The finding returns to active status without deleting your audit trail.
+- The finding returns to active status; expired rules remain visible in the audit trail for 30 days before being pruned automatically.
 - You can filter rules expiring soon or already expired in the triage exceptions view (or via `GET /api/v1/triage?expired=soon` / `?expired=true`).
 
 ## Working through findings efficiently

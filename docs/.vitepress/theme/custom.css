@@ -23,11 +23,12 @@
   --vp-c-divider: #e8e5df;
   --vp-c-gutter: #e8e5df;
 
-  /* Links stay blue so they read as links; primary buttons use Ink */
+  /* Links stay blue so they read as links; inline code stays ink */
   --vp-c-brand-1: #2a78d6;
   --vp-c-brand-2: #1f64b8;
   --vp-c-brand-3: #1b569e;
   --vp-c-brand-soft: rgba(42, 120, 214, 0.12);
+  --vp-code-color: #111418;
 
   --vp-button-brand-border: transparent;
   --vp-button-brand-text: #ffffff;
@@ -73,6 +74,7 @@
   --vp-c-brand-2: #7ab5f8;
   --vp-c-brand-3: #3987e5;
   --vp-c-brand-soft: rgba(92, 162, 245, 0.14);
+  --vp-code-color: #f4f5f7;
 
   --vp-button-brand-border: transparent;
   --vp-button-brand-text: #111418;
@@ -99,6 +101,16 @@
   height: 28px;
   min-width: 120px;
   width: auto;
+}
+
+@media (min-width: 768px) and (max-width: 959px) {
+  .VPNavBarMenuLink {
+    padding: 0 8px;
+  }
+
+  .VPNavBarSearch {
+    padding-left: 12px;
+  }
 }
 
 /* Flat cards with hairline borders and 12 px radius (GUIDELINES.md section 8) */

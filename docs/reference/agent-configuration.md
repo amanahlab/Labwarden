@@ -13,12 +13,16 @@ Agents accept configuration through environment variables:
 | `LABWARDEN_TOKEN` | Linux, Docker | *(first run)* | Enrollment token (`vxe_…`) used once on first run to obtain a per-host credential (`vxa_…`). Not needed after enrollment. |
 | `LABWARDEN_HOST` | Linux, Docker | Hostname (Linux) / Container ID (Docker) | Host name displayed in the dashboard and bound to the host credential. Always set explicitly for Docker agents. |
 | `LABWARDEN_GROUP` | Linux, Docker | `default` | Group label in the dashboard (e.g. `homelab`, `prod`, `media`). |
+| `LABWARDEN_KIND` | Linux, Docker | `docker` when scanning containers, else `vm` | Host kind reported to the dashboard (`vm` or `docker`). |
 | `LABWARDEN_INTERVAL` | Linux, Docker | `21600` (6h) | Expected interval between scans in seconds. The server marks a host **stale** after missing more than 2.5× this interval. Match this to `LABWARDEN_SCHEDULE` / `LABWARDEN_CRON` when customized. |
 | `LABWARDEN_CA_FILE` | Linux, Docker | *(unset)* | Path to a PEM CA certificate to trust for an `https://` dashboard with a private CA. On Linux, `install.sh` copies it to `/etc/labwarden/ca.pem`. |
+| `LABWARDEN_DOCKER_SOCK` | Linux, Docker | `/var/run/docker.sock` | Path to the local Docker socket (used when `LABWARDEN_DOCKER_URL` is unset). |
 | `LABWARDEN_DOCKER_URL` | Linux, Docker | *(unset)* | URL of a read-only Docker socket proxy (e.g. `tcp://docker-proxy:2375` or `tcp://127.0.0.1:2375`) instead of mounting `/var/run/docker.sock` directly. |
 | `LABWARDEN_DOCKER_LABEL` | Linux, Docker | *(unset)* | Limit container scanning to containers matching a Docker label filter (e.g. `labwarden.scan=true`). |
+| `LABWARDEN_STATE` | Linux, Docker | `/var/lib/labwarden` | Directory where the per-host `credential` file is stored. |
+| `LABWARDEN_SPOOL` | Linux, Docker | `$LABWARDEN_STATE/spool` | Directory holding failed SBOM uploads for retry (max 20 entries). |
 | `LABWARDEN_SCAN_PATHS` | Linux | `/` | Space-separated filesystem paths to catalog with Syft. Set to `""` to skip filesystem scanning. |
-| `LABWARDEN_EXCLUDES` | Linux | *(agent defaults)* | Extra paths excluded from filesystem scans (the agent already skips `/proc`, `/sys`, `/tmp`, `/mnt`, `/media`, and Docker storage). |
+| `LABWARDEN_EXCLUDES` | Linux | `./proc/** ./sys/** ./dev/** ./run/** ./tmp/** ./var/lib/docker/** ./var/lib/containerd/** ./var/lib/labwarden/** ./snap/** ./mnt/** ./media/**` | Space-separated Syft `--exclude` globs for filesystem scans. **Replaces** the default list rather than appending to it — repeat the defaults above if you add custom exclusions. |
 | `LABWARDEN_SCAN_DOCKER` | Linux | `auto` | `auto` scans running containers when Docker is present; `true` or `false` forces container scanning on or off. |
 | `LABWARDEN_SCHEDULE` | Linux (systemd) | `*-*-* 00/6:00:00` | systemd timer `OnCalendar` expression (plus `RandomizedDelaySec=15m` and `Persistent=true`). |
 | `LABWARDEN_CRON` | Linux (cron) | Every 6h at random minute | Cron expression used on systems without systemd. |

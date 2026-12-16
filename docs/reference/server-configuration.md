@@ -6,7 +6,7 @@ All server settings are optional environment variables. Put them in a private `.
 
 | Variable | Default | Description |
 |---|---|---|
-| `LABWARDEN_ADMIN_PASSWORD` | *(generated)* | Admin password for the web UI, at least 12 characters (`change-me` is rejected). If unset, LabWarden generates a random password on first start and writes it to `$LABWARDEN_DATA/admin-password` (mode `0600`, never logged). Setting this variable deletes the generated file. Changing it signs out all sessions. |
+| `LABWARDEN_ADMIN_PASSWORD` | *(generated)* | Admin password for the web UI, at least 12 characters (any password containing `change-me` or `changeme`, case-insensitive, is rejected). If unset, LabWarden generates a random password on first start and writes it to `$LABWARDEN_DATA/admin-password` (mode `0600`, never logged). Setting this variable deletes the generated file. Changing it signs out all sessions. |
 | `LABWARDEN_AUTH_DISABLED` | `false` | `true` disables password auth (use only on a trusted private network; logs a warning every hour). Cannot be combined with `LABWARDEN_ADMIN_PASSWORD`. |
 | `LABWARDEN_INGEST_TOKEN` | *(unset)* | Optional bootstrap enrollment token (at least 16 characters, never expires). Imported once on startup; revoking it in **Settings** persists across restarts. Short-lived tokens created in the UI are safer. |
 | `LABWARDEN_COOKIE_SECURE` | `false` | `true` marks the session cookie `Secure` with the `__Host-` prefix. Enabled automatically for direct TLS, trusted proxy `X-Forwarded-Proto: https`, or matching an `https://` `LABWARDEN_PUBLIC_URL`. Leave off when opening the UI over plain HTTP. |
@@ -25,7 +25,9 @@ All server settings are optional environment variables. Put them in a private `.
 
 | Variable | Default | Description |
 |---|---|---|
-| `LABWARDEN_DATA` | `/data` | Directory for SQLite databases (`labwarden.db`, `queue.db`), stored SBOMs, session key, generated admin password, and Grype DB. |
+| `LABWARDEN_DATA` | `./data` (`/data` in Docker) | Directory for SQLite databases (`labwarden.db`, `queue.db`), stored SBOMs, session key, generated admin password, and Grype DB. |
+| `LABWARDEN_GRYPE_BIN` | `grype` | Path or binary name for the Grype executable used for vulnerability matching. |
+| `LABWARDEN_SYFT_BIN` | `syft` | Path or binary name for the Syft executable used for central registry scans. |
 | `LABWARDEN_MAX_REPORT_MB` | `256` | Maximum SBOM upload size in MiB; gzipped uploads may decompress to at most 4× this limit. |
 | `LABWARDEN_SCAN_WORKERS` | `2` | Concurrent Grype matching workers (~115 MB RAM each). |
 | `LABWARDEN_QUEUE_MAX` | `1000` | Maximum queued scan jobs before new SBOM uploads receive `503` (inventory and maintenance jobs do not count). |
@@ -59,5 +61,5 @@ All server settings are optional environment variables. Put them in a private `.
 | `DOCKER_CONFIG` | *(unset)* | Directory containing a Docker `config.json` with inline `auths` for private registries (used by both image checks and central scans). Never shown or logged. |
 | `SYFT_REGISTRY_AUTH_AUTHORITY`, `…_USERNAME`, `…_PASSWORD`, `…_TOKEN` | *(unset)* | Single-registry credentials for central scans and image checks (legacy `GRYPE_REGISTRY_AUTH_*` names also work). |
 | `LABWARDEN_EOL_CHECK` | `true` | `false` disables weekly refreshes from `endoflife.date` and evaluates OS support offline using the embedded snapshot and cached dates. |
-| `LABWARDEN_METRICS` | `off` | `bearer` enables Prometheus exposition on `GET /metrics` behind `Authorization: Bearer`. Any other value returns plain-text `404`. |
+| `LABWARDEN_METRICS` | `off` | `off` (default) disables `GET /metrics` (returns plain-text `404`); `bearer` enables Prometheus exposition behind `Authorization: Bearer`. Any other value is rejected at startup. |
 | `LABWARDEN_METRICS_TOKEN` | *(unset)* | Optional dedicated bearer token for `/metrics` (at least 16 characters, must not start with `vxr_`). Read-only `vxr_` API tokens are also accepted. |

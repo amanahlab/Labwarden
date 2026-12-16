@@ -2,7 +2,6 @@
 layout: home
 
 hero:
-  name: LabWarden
   text: Homelab vulnerability visibility, without the bloat.
   tagline: Push-only Syft agents on your VMs and Docker hosts send SBOMs to one central server running Grype. Track CVEs, CISA KEV, package inventory, image drift, and OS end of life in one dashboard.
   actions:
