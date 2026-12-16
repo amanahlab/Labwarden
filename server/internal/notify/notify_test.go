@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/grype"
-	"github.com/amanahlab/labwarden/server/internal/registry"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 type hook struct {

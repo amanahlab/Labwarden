@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/amanahlab/labwarden/server/internal/packages"
+	"github.com/coronas2k/labwarden/server/internal/packages"
 )
 
 type PackageEntry = packages.Package

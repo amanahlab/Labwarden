@@ -16,16 +16,16 @@ import (
 	"time"
 	_ "time/tzdata" // TZ works in images without zoneinfo
 
-	"github.com/amanahlab/labwarden/agent"
-	"github.com/amanahlab/labwarden/server/internal/api"
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/jobs"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/registry"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
-	"github.com/amanahlab/labwarden/web"
+	"github.com/coronas2k/labwarden/agent"
+	"github.com/coronas2k/labwarden/server/internal/api"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/jobs"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/web"
 )
 
 var version = "dev"

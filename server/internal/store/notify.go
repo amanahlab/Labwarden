@@ -11,7 +11,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/amanahlab/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/registry"
 )
 
 // PendingAlert is one queued notification row, with the host's current group

@@ -12,7 +12,7 @@ This guide runs the LabWarden server, which holds the dashboard, the vulnerabili
 
 ```bash
 mkdir labwarden && cd labwarden
-curl -fsSLO https://raw.githubusercontent.com/amanahlab/Labwarden/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/coronas2k/labwarden/main/docker-compose.yml
 ```
 
 ## 2. Start the dashboard
@@ -34,7 +34,7 @@ Open `http://<host>:8080` and sign in with it. On first start the server also do
 
 ## Your settings file
 
-Settings are optional. They go in a `.env` file next to `docker-compose.yml`; without one, the defaults apply. [`.env.example`](https://github.com/amanahlab/Labwarden/blob/main/.env.example) lists them. Create the file readable only by you:
+Settings are optional. They go in a `.env` file next to `docker-compose.yml`; without one, the defaults apply. [`.env.example`](https://github.com/coronas2k/labwarden/blob/main/.env.example) lists them. Create the file readable only by you:
 
 ```bash
 touch .env && chmod 600 .env
@@ -155,7 +155,7 @@ To scrape fleet counts into Prometheus or Grafana:
 Each release pins a new image in `docker-compose.yml`. Download the new file, then pull and restart:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/amanahlab/Labwarden/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/coronas2k/labwarden/main/docker-compose.yml
 docker compose pull && docker compose up -d
 ```
 

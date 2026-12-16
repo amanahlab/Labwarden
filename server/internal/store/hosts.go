@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/eol"
 )
 
 // staleAfterSec is the fallback silence threshold for hosts that never

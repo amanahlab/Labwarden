@@ -9,8 +9,8 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // CentralScanArgs scans a central (registry) target.

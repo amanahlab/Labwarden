@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/eol"
 )
 
 func (s *Store) SeedEOLCycles(ctx context.Context, cycles []eol.Cycle) error {

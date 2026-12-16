@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/amanahlab/labwarden/server/internal/api"
+	"github.com/coronas2k/labwarden/server/internal/api"
 )
 
 const envPassword = "set-in-the-environment"

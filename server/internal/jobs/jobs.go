@@ -28,11 +28,11 @@ import (
 	"github.com/robfig/cron/v3"
 	_ "modernc.org/sqlite"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 const (

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/grype"
 )
 
 // IngestMeta describes where a report came from.

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 var (

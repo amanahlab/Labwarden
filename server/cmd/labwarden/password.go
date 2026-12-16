@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/amanahlab/labwarden/server/internal/api"
+	"github.com/coronas2k/labwarden/server/internal/api"
 )
 
 // adminPasswordFile holds the generated admin password, in the data directory.

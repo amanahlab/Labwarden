@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/grype"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 // Formats: "json" posts {title, text, content, message, ...}, which Slack,
