@@ -114,7 +114,9 @@ func setup(t *testing.T, withDB bool, opts ...func(*Config)) (*Queue, *store.Sto
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		q.Stop(ctx)
+		if err := q.Stop(ctx); err != nil {
+			t.Errorf("stop queue: %v", err)
+		}
 	})
 	return q, st
 }
@@ -600,5 +602,111 @@ func TestWorkerInsertOptsAndTimeouts(t *testing.T) {
 	}
 	if err := (&digestWorker{q: q}).Work(ctx, &river.Job[DigestArgs]{}); err != nil {
 		t.Errorf("digestWorker nil notifier: %v", err)
+	}
+}
+
+func TestDBUpdateWorkerRetryQueuesRematch(t *testing.T) {
+	q, _ := setup(t, true)
+	ctx := t.Context()
+	w := &dbUpdateWorker{q: q}
+
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE kind='rematch_all'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// First attempt with no DB update (fakeGrype returns updateAvailable:false) skips re-matching.
+	if err := w.Work(ctx, &river.Job[DBUpdateArgs]{JobRow: &rivertype.JobRow{Attempt: 1}}); err != nil {
+		t.Fatalf("attempt 1: %v", err)
+	}
+	if got := count(); got != 0 {
+		t.Fatalf("rematch_all jobs after attempt 1 = %d, want 0", got)
+	}
+
+	// A retry still queues rematch_all because an earlier failed attempt may have swapped the DB.
+	if err := w.Work(ctx, &river.Job[DBUpdateArgs]{JobRow: &rivertype.JobRow{Attempt: 2}}); err != nil {
+		t.Fatalf("attempt 2: %v", err)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("rematch_all jobs after retry attempt 2 = %d, want 1", got)
+	}
+}
+
+func TestDBUpdateWorkerUpdateQueuesRematch(t *testing.T) {
+	dir := t.TempDir()
+	dbDir := filepath.Join(dir, "db")
+	writeFakeDB(t, dbDir)
+	nextDir := filepath.Join(dir, "next")
+	writeFakeDB(t, nextDir)
+
+	updatingGrype := "#!/bin/sh\n" +
+		"case \"$1\" in\n" +
+		"version) echo '{\"version\":\"0.0.0-fake\"}' ;;\n" +
+		"db) case \"$2\" in\n" +
+		"  check) echo '{\"updateAvailable\":true}' ;;\n" +
+		"  update) mkdir -p \"$GRYPE_DB_CACHE_DIR\" && cp -r " + nextDir + "/6 \"$GRYPE_DB_CACHE_DIR/6\" ;;\n" +
+		"  esac ;;\n" +
+		"esac\n"
+	bin := filepath.Join(dir, "grype")
+	if err := os.WriteFile(bin, []byte(updatingGrype), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	syftBin := filepath.Join(dir, "syft")
+	if err := os.WriteFile(syftBin, []byte(fakeSyft), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRYPE_DB_CACHE_DIR", dbDir)
+
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(dir, "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New(bin, syftBin, sb, st, log)
+	sc.Init(ctx)
+	q, err := Open(ctx, Config{Path: filepath.Join(dir, "queue.db"), ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := q.Stop(stopCtx); err != nil {
+			t.Errorf("stop queue: %v", err)
+		}
+	})
+
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE kind='rematch_all'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	w := &dbUpdateWorker{q: q}
+	if err := w.Work(ctx, &river.Job[DBUpdateArgs]{JobRow: &rivertype.JobRow{Attempt: 1}}); err != nil {
+		t.Fatalf("attempt 1 with update: %v", err)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("rematch_all jobs after attempt 1 update = %d, want 1", got)
+	}
+	// Deduplicated while the first rematch_all is still pending.
+	if err := w.Work(ctx, &river.Job[DBUpdateArgs]{JobRow: &rivertype.JobRow{Attempt: 2}}); err != nil {
+		t.Fatalf("attempt 2: %v", err)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("rematch_all jobs after retry while pending = %d, want 1", got)
 	}
 }

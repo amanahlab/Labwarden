@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1894,6 +1895,102 @@ func TestIngestReportRematchDiscardsSupersededSBOM(t *testing.T) {
 	}
 	if findings.Total != resB.Findings {
 		t.Fatalf("findings count = %d, want %d (from SBOM B)", findings.Total, resB.Findings)
+	}
+}
+
+func TestConcurrentIngestRematchAndTriage(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+	repA := fixture(t, "alpine312.json")
+	repB := fixture(t, "app-dir.json")
+
+	resA, err := s.IngestReport(ctx, IngestMeta{
+		Host: "vm-concurrent", Kind: "vm", Target: "/", Source: "server", SBOMSHA: shaA, SBOMSize: 100,
+	}, repA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repB.Matches) == 0 {
+		t.Fatal("app-dir fixture has no matches")
+	}
+	triagedCVE := repB.Matches[0].Vulnerability.ID
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+
+	// 1. Fresh upload of SBOM B.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, err := s.IngestReport(ctx, IngestMeta{
+			Host: "vm-concurrent", Kind: "vm", Target: "/", Source: "server", SBOMSHA: shaB, SBOMSize: 200,
+		}, repB)
+		if err != nil {
+			errs <- fmt.Errorf("fresh ingest B: %w", err)
+		}
+	}()
+
+	// 2. Concurrent re-match of older SBOM A.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, err := s.IngestReport(ctx, IngestMeta{
+			Host: "vm-concurrent", Kind: "vm", Target: "/", Source: "server",
+			Rematch: true, ExpectedTargetID: resA.TargetID, ExpectedSBOMSHA: shaA,
+		}, repA)
+		if err != nil {
+			errs <- fmt.Errorf("rematch A: %w", err)
+		}
+	}()
+
+	// 3. Concurrent triage rule write for a finding in SBOM B.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		if err := s.SetTriageRule(ctx, triagedCVE, TriageScope{TargetID: resA.TargetID}, "ignored", "accepted", ""); err != nil {
+			errs <- fmt.Errorf("set triage rule: %w", err)
+		}
+	}()
+
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	gotSHA, _, err := s.TargetSBOM(ctx, resA.TargetID)
+	if err != nil || gotSHA != shaB {
+		t.Fatalf("final target SBOM = %q, %v; want %q", gotSHA, err, shaB)
+	}
+	findings, err := s.ListFindings(ctx, FindingFilter{TargetID: resA.TargetID, Status: "all"}, Page{Size: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	triagedSeen := false
+	for _, f := range findings.Items {
+		key := f.VulnID + "|" + f.PkgName + "|" + f.PkgVersion + "|" + f.PkgType + "|" + f.Location
+		if seen[key] {
+			t.Fatalf("duplicate finding after concurrent ingest/rematch: %s", key)
+		}
+		seen[key] = true
+		if f.VulnID == triagedCVE {
+			if f.Status != "ignored" {
+				t.Fatalf("triaged CVE %s status = %q, want ignored", triagedCVE, f.Status)
+			}
+			triagedSeen = true
+		}
+	}
+	if !triagedSeen {
+		t.Fatalf("expected triaged CVE %s in current findings (count=%d)", triagedCVE, findings.Total)
 	}
 }
 
