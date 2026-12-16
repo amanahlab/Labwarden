@@ -347,6 +347,9 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		} else if n > 0 {
 			log.Info("pruned expired triage rules", "count", n)
 		}
+		if err := st.Optimize(ctx); err != nil && ctx.Err() == nil {
+			log.Error("optimize sqlite stats", "err", err)
+		}
 	}
 	runHourly()
 	for {

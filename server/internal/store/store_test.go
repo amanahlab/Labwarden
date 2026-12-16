@@ -2491,3 +2491,165 @@ func TestStatsDailyDeferredAndFreshOnTrends(t *testing.T) {
 		t.Fatalf("Trends after DeleteHost = %+v, %v", trends, err)
 	}
 }
+
+func TestMigrateV13ToCurrent(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "v13.db")
+	dsn, err := sqliteDSN(dbPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 13; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := "2026-01-15T12:00:00Z"
+	seeds := []string{
+		`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'vm-1', 'vm', 'lab', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (10, 1, '/', 'filesystem', 100, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (100, 10, 1, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO vulns(id, severity, first_seen, updated_at) VALUES ('CVE-1', 'High', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen) VALUES (100, 'CVE-1', 'High', 4, 'openssl', '3.0', 'deb', '/usr/lib', 'fixed', '` + ts + `')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type) VALUES (10, 0, 'openssl', '3.0', 'deb')`,
+		`INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
+			VALUES (1, 'vm-1', 10, '/', 'scan', 'CVE-1', 'High', 'openssl', '3.0', '` + ts + `')`,
+		`INSERT INTO sessions(id_hash, created_at, expires_at, last_seen, ip, user_agent, pw_fp)
+			VALUES ('h1', '` + ts + `', '2027-01-15T12:00:00Z', '` + ts + `', '10.0.0.1', 'test', 'fp')`,
+		`INSERT INTO events(ts, level, source, host, message) VALUES ('` + ts + `', 'info', 'ingest', 'vm-1', 'ok')`,
+	}
+	for _, stmt := range seeds {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v\n%s", err, stmt)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("migrate v13 -> current: %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver < 14 {
+		t.Fatalf("schema version = %d (err %v), want >= 14", ver, err)
+	}
+	for _, tbl := range []string{"hosts", "targets", "scans", "findings", "target_packages", "notify_pending", "sessions", "events"} {
+		var n int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tbl).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s count = %d (err %v), want 1", tbl, n, err)
+		}
+	}
+	wantIndexes := []string{
+		"targets_latest_live",
+		"scans_received",
+		"findings_scan_key",
+		"findings_pkg_lookup",
+		"target_packages_type",
+		"notify_pending_host",
+		"notify_pending_target",
+		"sessions_last_seen",
+		"events_host",
+		"events_level",
+		"events_source",
+	}
+	for _, idx := range wantIndexes {
+		var exists int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&exists); err != nil || exists != 1 {
+			t.Errorf("expected index %s to exist (count=%d, err=%v)", idx, exists, err)
+		}
+	}
+	for _, dropped := range []string{"events_ts", "notify_pending_created"} {
+		var exists int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, dropped).Scan(&exists); err != nil || exists != 0 {
+			t.Errorf("expected redundant/unused index %s to be dropped (count=%d, err=%v)", dropped, exists, err)
+		}
+	}
+}
+
+func TestQueryPlansUseMigration14Indexes(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-plan", Kind: "vm"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, "sha-plan", []PackageEntry{
+		{Name: "openssl", Version: "3.0", Type: "deb"},
+		{Name: "stdlib", Version: "1.24", Type: "go-module"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.AddEvent(ctx, Event{Level: "info", Source: "ingest", Host: "vm-plan", RunID: "r1", Message: "ok"})
+	if _, err := s.w.ExecContext(ctx, `ANALYZE`); err != nil {
+		t.Fatal(err)
+	}
+
+	planOf := func(q string, args ...any) string {
+		rows, err := s.r.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q, args...)
+		if err != nil {
+			t.Fatalf("EXPLAIN %s: %v", q, err)
+		}
+		defer rows.Close()
+		var parts []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			parts = append(parts, detail)
+		}
+		return strings.Join(parts, " | ")
+	}
+
+	cases := []struct {
+		name      string
+		query     string
+		args      []any
+		wantIndex string
+	}{
+		{
+			name:      "scans received_at range",
+			query:     `SELECT COUNT(*) FROM scans WHERE received_at >= ?`,
+			args:      []any{"2026-01-01T00:00:00Z"},
+			wantIndex: "scans_received",
+		},
+		{
+			name:      "target_packages distinct ecosystems",
+			query:     `SELECT DISTINCT type FROM target_packages WHERE type <> '' ORDER BY type`,
+			wantIndex: "target_packages_type",
+		},
+		{
+			name:      "live targets by latest_scan_id",
+			query:     `SELECT host_id FROM targets WHERE latest_scan_id = ? AND retired_at IS NULL`,
+			args:      []any{res.ScanID},
+			wantIndex: "targets_latest_live",
+		},
+		{
+			name:      "events by host ordered by id desc",
+			query:     `SELECT id, message FROM events WHERE host = ? ORDER BY id DESC LIMIT 50`,
+			args:      []any{"vm-plan"},
+			wantIndex: "events_host",
+		},
+	}
+	for _, tc := range cases {
+		plan := planOf(tc.query, tc.args...)
+		if !strings.Contains(plan, tc.wantIndex) {
+			t.Errorf("%s: plan %q does not use %s", tc.name, plan, tc.wantIndex)
+		}
+	}
+}

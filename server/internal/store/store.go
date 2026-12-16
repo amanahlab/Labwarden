@@ -97,6 +97,7 @@ func Open(path string) (*Store, error) {
 		w.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	_, _ = w.Exec(`PRAGMA optimize`)
 	rDSN, err := sqliteDSN(path, true)
 	if err != nil {
 		w.Close()
@@ -127,6 +128,12 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) Ping(ctx context.Context) error { return s.r.PingContext(ctx) }
+
+// Optimize refreshes SQLite planner statistics when needed.
+func (s *Store) Optimize(ctx context.Context) error {
+	_, err := s.w.ExecContext(ctx, `PRAGMA optimize`)
+	return err
+}
 
 func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
