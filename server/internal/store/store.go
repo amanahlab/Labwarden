@@ -23,7 +23,11 @@ type Store struct {
 	onIngest func(IngestMeta, *IngestResult)
 }
 
-func sqliteDSN(path string, readOnly bool) string {
+func sqliteDSN(path string, readOnly bool) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
 	q := url.Values{}
 	q.Set("_busy_timeout", "10000")
 	q.Set("_dqs", "false")
@@ -40,8 +44,8 @@ func sqliteDSN(path string, readOnly bool) string {
 		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "cache_size(-16000)")
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: q.Encode()}
-	return u.String()
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
+	return u.String(), nil
 }
 
 func Open(path string) (*Store, error) {
@@ -49,7 +53,11 @@ func Open(path string) (*Store, error) {
 		_, _ = sqlite.Fdatasync(true)
 	})
 
-	w, err := sql.Open("sqlite", sqliteDSN(path, false))
+	wDSN, err := sqliteDSN(path, false)
+	if err != nil {
+		return nil, err
+	}
+	w, err := sql.Open("sqlite", wDSN)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +67,12 @@ func Open(path string) (*Store, error) {
 		w.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	r, err := sql.Open("sqlite", sqliteDSN(path, true))
+	rDSN, err := sqliteDSN(path, true)
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	r, err := sql.Open("sqlite", rDSN)
 	if err != nil {
 		w.Close()
 		return nil, err

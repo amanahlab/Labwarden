@@ -100,7 +100,11 @@ type Queue struct {
 	daily  cron.Schedule // the DB update
 }
 
-func queueDSN(path string) string {
+func queueDSN(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
 	q := url.Values{}
 	q.Set("_busy_timeout", "10000")
 	q.Set("_journal_mode", "WAL")
@@ -109,15 +113,19 @@ func queueDSN(path string) string {
 	q.Set("_txlock", "immediate")
 	q.Add("_pragma", "temp_store(MEMORY)")
 	q.Add("_pragma", "cache_size(-8000)")
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: q.Encode()}
-	return u.String()
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
+	return u.String(), nil
 }
 
 // Open opens queue.db, migrates River's schema and builds the client; Start runs it.
 func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner, log *slog.Logger) (*Queue, error) {
 	// River's SQLite driver needs a single connection: it runs maintenance
 	// in parallel and would otherwise hit SQLITE_BUSY.
-	db, err := sql.Open("sqlite", queueDSN(cfg.Path))
+	dsn, err := queueDSN(cfg.Path)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}

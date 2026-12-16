@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/coronas2k/labwarden/server/internal/jobs"
 	"github.com/coronas2k/labwarden/server/internal/store"
@@ -60,6 +61,7 @@ func validateMeta(m *store.IngestMeta) error {
 }
 
 func clean(s string, max int) string {
+	s = strings.ToValidUTF8(s, "")
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r < 32 || r == 127 {
 			return -1
@@ -67,6 +69,9 @@ func clean(s string, max int) string {
 		return r
 	}, s))
 	if len(s) > max {
+		for max > 0 && !utf8.RuneStart(s[max]) {
+			max--
+		}
 		s = s[:max]
 	}
 	return s
@@ -218,7 +223,7 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 		s.event(r, "info", "agent", m.Host, m.RunID, orDefault(msg, "scan run started"))
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 	case "ok", "error":
-		if len(in.Targets) > maxTargets {
+		if in.Status == "ok" && len(in.Targets) > maxTargets {
 			writeErr(w, http.StatusBadRequest, fmt.Sprintf("at most %d targets per run", maxTargets))
 			return
 		}

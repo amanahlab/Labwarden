@@ -2415,7 +2415,11 @@ func TestCloseOptimizesAndCheckpointsWAL(t *testing.T) {
 	if info, err := os.Stat(dbPath + "-wal"); err == nil && info.Size() > 0 {
 		t.Fatalf("WAL file not truncated on Close: %d bytes", info.Size())
 	}
-	raw, err := sql.Open("sqlite", sqliteDSN(dbPath, true))
+	roDSN, err := sqliteDSN(dbPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", roDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2423,5 +2427,20 @@ func TestCloseOptimizesAndCheckpointsWAL(t *testing.T) {
 	var statRows int
 	if err := raw.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
 		t.Fatalf("expected PRAGMA optimize on Close to populate sqlite_stat1: rows=%d err=%v", statRows, err)
+	}
+}
+
+func TestOpenRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(filepath.Join("data", "labwarden.db"))
+	if err != nil {
+		t.Fatalf("Open(relative path): %v", err)
+	}
+	defer st.Close()
+	if err := st.Ping(t.Context()); err != nil {
+		t.Fatalf("Ping: %v", err)
 	}
 }
