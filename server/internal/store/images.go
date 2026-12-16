@@ -54,6 +54,10 @@ func (s *Store) ReplaceHostImages(ctx context.Context, host string, imgs []Conta
 		}
 		targets[name] = id
 	}
+	if err := trows.Err(); err != nil {
+		trows.Close()
+		return err
+	}
 	trows.Close()
 	targetIDs := make([]int64, len(imgs))
 	byImageID := map[string]int64{}

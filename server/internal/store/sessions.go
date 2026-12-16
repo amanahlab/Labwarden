@@ -56,9 +56,10 @@ func (s *Store) ValidSession(ctx context.Context, id, pwFP string, idle time.Dur
 		return false, nil
 	}
 	if t.Sub(last) >= time.Minute {
-		if _, err := s.w.ExecContext(ctx, `UPDATE sessions SET last_seen = ? WHERE id_hash = ?`, stamp(t), h); err != nil {
-			return false, err
-		}
+		uctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		_, _ = s.w.ExecContext(uctx, `UPDATE sessions SET last_seen = ? WHERE id_hash = ? AND last_seen <= ?`,
+			stamp(t), h, stamp(t.Add(-time.Minute)))
+		cancel()
 	}
 	return true, nil
 }
