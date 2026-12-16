@@ -48,9 +48,15 @@ describe("date and numeric formatters", () => {
       day: "numeric",
       timeZone: "UTC",
     })
+    const wantJan1 = new Date(Date.UTC(2026, 0, 1)).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    })
     expect(shortDate("2026-06-15")).toBe(wantJune15)
     expect(shortDate("2026-06-15")).toContain("15")
-    expect(shortDate("2026-01-01")).toContain("1")
+    expect(shortDate("2026-01-01")).toBe(wantJan1)
+    expect(shortDate("2026-01-01")).toMatch(/\b1\b/)
     expect(shortDate(NOW_ISO)).toBe(new Date(NOW_MS).toLocaleDateString(undefined, { month: "short", day: "numeric" }))
   })
 
