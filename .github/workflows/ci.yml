@@ -37,6 +37,7 @@ jobs:
           # scripts/go.sh bind-mounts these instead of its named volumes.
           LABWARDEN_GOMODCACHE: ${{ runner.temp }}/gomod
           LABWARDEN_GOCACHE: ${{ runner.temp }}/gocache
+          LABWARDEN_COVERAGE: "1"
 
   image:
     runs-on: ubuntu-24.04

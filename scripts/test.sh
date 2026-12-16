@@ -6,10 +6,55 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+_cov=""
+_out=""
+cleanup() {
+  [ -n "$_cov" ] && rm -f "$_cov"
+  [ -n "$_out" ] && rm -f "$_out"
+  _cov=""
+  _out=""
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+check_floor() { # check_floor <label> <got_pct> <min_pct>
+  _lbl=$1 _got=$2 _min=$3
+  if [ -z "$_got" ]; then
+    echo "FAIL: could not parse $_lbl coverage" >&2
+    exit 1
+  fi
+  echo "$_lbl statement coverage: ${_got}% (floor: ${_min}%)"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo "### $_lbl Coverage"
+      echo ""
+      echo "| Metric | Value | Floor |"
+      echo "|---|---:|---:|"
+      echo "| Statements | ${_got}% | ${_min}% |"
+      echo ""
+    } >>"$GITHUB_STEP_SUMMARY"
+  fi
+  awk -v got="$_got" -v min="$_min" 'BEGIN { exit (got + 0 < min + 0) ? 1 : 0 }' || {
+    echo "FAIL: $_lbl coverage ${_got}% is below floor ${_min}%" >&2
+    exit 1
+  }
+}
+
 check_go() {
   echo "== go vet / test"
   scripts/go.sh vet ./...
-  scripts/go.sh test -count=1 ./...
+  if [ "${LABWARDEN_COVERAGE:-0}" = "1" ]; then
+    _cov=$(mktemp "$ROOT/.go-cover.XXXXXX")
+    _cov_base=$(basename "$_cov")
+    scripts/go.sh test -count=1 -coverpkg=./... -coverprofile="/src/$_cov_base" ./...
+    _pct=$(scripts/go.sh tool cover -func="/src/$_cov_base" | awk '/^total:/ { sub(/%/, "", $NF); print $NF }')
+    rm -f "$_cov"
+    _cov=""
+    check_floor "Go" "$_pct" "${GO_COVERAGE_MIN:-80}"
+  else
+    scripts/go.sh test -count=1 ./...
+  fi
 }
 
 check_web() {
@@ -22,7 +67,21 @@ check_web() {
     scripts/npm.sh ci --no-audit --no-fund
   fi
   scripts/npm.sh run lint
-  scripts/npm.sh test
+  if [ "${LABWARDEN_COVERAGE:-0}" = "1" ]; then
+    _out=$(mktemp)
+    if scripts/npm.sh run test:coverage >"$_out" 2>&1; then
+      cat "$_out"
+    else
+      cat "$_out" >&2
+      exit 1
+    fi
+    _pct=$(awk '/^Statements[[:space:]]*:/ { sub(/^.*:[[:space:]]*/, ""); sub(/%.*$/, ""); print; exit }' "$_out")
+    rm -f "$_out"
+    _out=""
+    check_floor "Web" "$_pct" "${WEB_COVERAGE_MIN:-10}"
+  else
+    scripts/npm.sh test
+  fi
   scripts/npm.sh run build
 }
 
