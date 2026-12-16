@@ -36,6 +36,13 @@ func (s *Store) ReplaceHostImages(ctx context.Context, host string, imgs []Conta
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM hosts WHERE name=?`, host).Scan(&hostID); err != nil {
 		return err
 	}
+	if err := replaceHostImagesTx(ctx, tx, hostID, imgs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []ContainerImage) error {
 	// The agent (agent/labwarden-agent.sh) scans one target per distinct
 	// image_id and names it after the container's Config.Image (ref), or the
 	// 12-char image_id prefix when the container was started from a bare ID.
@@ -116,10 +123,8 @@ func (s *Store) ReplaceHostImages(ctx context.Context, host string, imgs []Conta
 		q += ` AND container NOT IN (SELECT value FROM json_each(?))`
 		args = append(args, string(raw))
 	}
-	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, q, args...)
+	return err
 }
 
 // ImageHost is a host running an image, with the containers that run it.

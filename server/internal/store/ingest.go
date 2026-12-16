@@ -352,6 +352,15 @@ func (s *Store) Heartbeat(ctx context.Context, m IngestMeta) (int64, error) {
 // reports (removed containers, deleted images) are retired so they stop
 // counting. A nil list retires nothing; an empty list retires every target.
 func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, targets []string) (retired int64, err error) {
+	return s.CompleteRunWithImages(ctx, m, status, targets, nil)
+}
+
+// CompleteRunWithImages atomically records the end of an agent run, retires
+// any omitted targets (when targets != nil), and replaces the host's running
+// container image inventory (when imgs != nil, after retirement so retired
+// targets are never linked). A nil imgs leaves existing images unchanged; a
+// non-nil empty slice clears them.
+func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status string, targets []string, imgs []ContainerImage) (retired int64, err error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -398,6 +407,11 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 				hostID, hostID); err != nil {
 				return 0, err
 			}
+		}
+	}
+	if imgs != nil {
+		if err := replaceHostImagesTx(ctx, tx, hostID, imgs); err != nil {
+			return 0, err
 		}
 	}
 	if err := tx.Commit(); err != nil {

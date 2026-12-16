@@ -204,11 +204,19 @@ func applyTriage(ctx context.Context, q sqler, vulnID string, sc TriageScope, st
 // operator can reopen a vuln for one host/target/group.
 func (s *Store) SetTriageRule(ctx context.Context, vulnID string, sc TriageScope, status, note, expiresAt string) error {
 	sc.normScope()
-	exp, err := validTriage(ctx, s.w, sc, status, expiresAt)
+	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if err := applyTriage(ctx, s.w, vulnID, sc, status, note, exp); err != nil {
+	defer tx.Rollback()
+	exp, err := validTriage(ctx, tx, sc, status, expiresAt)
+	if err != nil {
+		return err
+	}
+	if err := applyTriage(ctx, tx, vulnID, sc, status, note, exp); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.markDailyDirty()
@@ -229,10 +237,6 @@ func (s *Store) BulkSetTriage(ctx context.Context, vulnIDs []string, sc TriageSc
 		return 0, skipped, fmt.Errorf("%w: vuln_ids must name 1 to 200 vulnerabilities", ErrInvalid)
 	}
 	sc.normScope()
-	exp, err := validTriage(ctx, s.w, sc, status, expiresAt)
-	if err != nil {
-		return 0, skipped, err
-	}
 	seen := map[string]bool{}
 	ids := vulnIDs[:0]
 	for _, id := range vulnIDs {
@@ -246,6 +250,10 @@ func (s *Store) BulkSetTriage(ctx context.Context, vulnIDs []string, sc TriageSc
 		return 0, skipped, err
 	}
 	defer tx.Rollback()
+	exp, err := validTriage(ctx, tx, sc, status, expiresAt)
+	if err != nil {
+		return 0, skipped, err
+	}
 	for _, id := range ids {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM vulns WHERE id=?)`, id).Scan(&exists); err != nil {

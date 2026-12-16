@@ -591,3 +591,83 @@ func TestImageChecks(t *testing.T) {
 		t.Errorf("pruned %d, %v", n, err)
 	}
 }
+
+func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "alpine312.json")
+	meta := IngestMeta{Host: "docker-atomic", Kind: "docker"}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-atomic", Kind: "docker", Target: "nginx:1.27"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-atomic", Kind: "docker", Target: "old:1"}, rep); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Atomic retirement + image linking: old:1 is retired before image linking,
+	// so only nginx:1.27 links to a live target.
+	imgNginx := ContainerImage{Container: "web", Ref: "nginx:1.27", Registry: "docker.io",
+		Repository: "docker.io/library/nginx", Tag: "1.27", ImageID: "sha256:" + strings.Repeat("1", 64)}
+	imgOld := ContainerImage{Container: "legacy", Ref: "old:1", Registry: "docker.io",
+		Repository: "docker.io/library/old", Tag: "1", ImageID: "sha256:" + strings.Repeat("2", 64)}
+	retired, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{"nginx:1.27"}, []ContainerImage{imgNginx, imgOld})
+	if err != nil || retired != 1 {
+		t.Fatalf("CompleteRunWithImages = (%d, %v), want (1, nil)", retired, err)
+	}
+	var linkedLive, linkedRetired int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images WHERE container='web' AND target_id IS NOT NULL`).Scan(&linkedLive); err != nil || linkedLive != 1 {
+		t.Fatalf("live container target_id link = %d, %v", linkedLive, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images WHERE container='legacy' AND target_id IS NOT NULL`).Scan(&linkedRetired); err != nil || linkedRetired != 0 {
+		t.Fatalf("retired container target_id link = %d (want 0), err=%v", linkedRetired, err)
+	}
+
+	// 2. images == nil leaves existing container_images untouched.
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var imgCount int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 2 {
+		t.Fatalf("images after nil imgs = %d, want 2", imgCount)
+	}
+
+	// 3. status == "error" (targets == nil) keeps live targets while recording status and replacing images.
+	if retired, err := s.CompleteRunWithImages(ctx, meta, "error", nil, []ContainerImage{imgNginx}); err != nil || retired != 0 {
+		t.Fatalf("error run = (%d, %v), want (0, nil)", retired, err)
+	}
+	var status string
+	if err := s.r.QueryRowContext(ctx, `SELECT last_run_status FROM hosts WHERE name='docker-atomic'`).Scan(&status); err != nil || status != "error" {
+		t.Fatalf("last_run_status = %q (%v), want error", status, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 1 {
+		t.Fatalf("images after error run = %d, want 1", imgCount)
+	}
+
+	// 4. Mid-transaction image failure rolls back both last_run_status and target retirement.
+	if _, err := s.w.ExecContext(ctx, `CREATE TRIGGER fail_img_insert BEFORE INSERT ON container_images BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	imgNew := ContainerImage{Container: "brand-new", Ref: "alpine:3.20", Registry: "docker.io",
+		Repository: "docker.io/library/alpine", Tag: "3.20", ImageID: "sha256:" + strings.Repeat("3", 64)}
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{}, []ContainerImage{imgNew}); err == nil {
+		t.Fatal("expected CompleteRunWithImages to fail on trigger")
+	}
+	if _, err := s.w.ExecContext(ctx, `DROP TRIGGER fail_img_insert`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT last_run_status FROM hosts WHERE name='docker-atomic'`).Scan(&status); err != nil || status != "error" {
+		t.Fatalf("last_run_status after rolled-back run = %q, want error (unchanged)", status)
+	}
+	var liveTargets int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM targets WHERE name='nginx:1.27' AND retired_at IS NULL`).Scan(&liveTargets); err != nil || liveTargets != 1 {
+		t.Fatalf("live nginx:1.27 target after rolled-back run = %d, want 1", liveTargets)
+	}
+
+	// 5. Non-nil empty images slice clears all host container_images.
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, []ContainerImage{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 0 {
+		t.Fatalf("images after empty slice = %d, want 0", imgCount)
+	}
+}

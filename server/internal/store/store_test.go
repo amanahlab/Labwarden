@@ -2653,3 +2653,43 @@ func TestQueryPlansUseMigration14Indexes(t *testing.T) {
 		}
 	}
 }
+
+func TestTriageAtomicAgainstConcurrentDeleteHost(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	for i := range 30 {
+		host := fmt.Sprintf("race-host-%d", i)
+		res, err := s.IngestReport(ctx, IngestMeta{Host: host, Kind: "vm"}, rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vid := res.NewFindings[0].VulnID
+		start := make(chan struct{})
+		done := make(chan struct{}, 2)
+		go func() {
+			<-start
+			if i%2 == 0 {
+				_ = s.SetTriageRule(ctx, vid, TriageScope{Scope: "host", HostID: res.HostID}, "ignored", "race", "")
+			} else {
+				_, _, _ = s.BulkSetTriage(ctx, []string{vid}, TriageScope{Scope: "host", HostID: res.HostID}, "ignored", "race", "")
+			}
+			done <- struct{}{}
+		}()
+		go func() {
+			<-start
+			_ = s.DeleteHost(ctx, res.HostID)
+			done <- struct{}{}
+		}()
+		close(start)
+		<-done
+		<-done
+	}
+	var orphans int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules WHERE scope='host' AND host_id NOT IN (SELECT id FROM hosts)`).Scan(&orphans); err != nil {
+		t.Fatal(err)
+	}
+	if orphans != 0 {
+		t.Fatalf("orphaned host triage_rules after concurrent SetTriage/BulkSetTriage + DeleteHost = %d, want 0", orphans)
+	}
+}
