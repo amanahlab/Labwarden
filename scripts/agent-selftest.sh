@@ -312,7 +312,7 @@ LABWARDEN_SPOOL="$WORK/spool"
 log() { printf '%s %s\n' "$1" "$2" >>"$WORK/log"; }
 event() { printf '%s %s\n' "$1" "$2" >>"$WORK/events"; }
 api() {
-	_path=$1 _body_file=$3
+	_path=$1
 	shift 3
 	_out=""
 	while [ $# -gt 0 ]; do

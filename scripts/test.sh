@@ -6,6 +6,18 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+_cov=""
+_out=""
+cleanup() {
+  [ -n "$_cov" ] && rm -f "$_cov"
+  [ -n "$_out" ] && rm -f "$_out"
+  _cov=""
+  _out=""
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
 check_floor() { # check_floor <label> <got_pct> <min_pct>
   _lbl=$1 _got=$2 _min=$3
   if [ -z "$_got" ]; then
@@ -35,12 +47,10 @@ check_go() {
   if [ "${LABWARDEN_COVERAGE:-0}" = "1" ]; then
     _cov=$(mktemp "$ROOT/.go-cover.XXXXXX")
     _cov_base=$(basename "$_cov")
-    if ! scripts/go.sh test -count=1 -coverpkg=./... -coverprofile="/src/$_cov_base" ./...; then
-      rm -f "$_cov"
-      exit 1
-    fi
+    scripts/go.sh test -count=1 -coverpkg=./... -coverprofile="/src/$_cov_base" ./...
     _pct=$(scripts/go.sh tool cover -func="/src/$_cov_base" | awk '/^total:/ { sub(/%/, "", $NF); print $NF }')
     rm -f "$_cov"
+    _cov=""
     check_floor "Go" "$_pct" "${GO_COVERAGE_MIN:-80}"
   else
     scripts/go.sh test -count=1 ./...
@@ -63,11 +73,11 @@ check_web() {
       cat "$_out"
     else
       cat "$_out" >&2
-      rm -f "$_out"
       exit 1
     fi
-    _pct=$(awk '/^Statements[[:space:]]*:/ { sub(/%/, "", $3); print $3; exit }' "$_out")
+    _pct=$(awk '/^Statements[[:space:]]*:/ { sub(/^.*:[[:space:]]*/, ""); sub(/%.*$/, ""); print; exit }' "$_out")
     rm -f "$_out"
+    _out=""
     check_floor "Web" "$_pct" "${WEB_COVERAGE_MIN:-10}"
   else
     scripts/npm.sh test
