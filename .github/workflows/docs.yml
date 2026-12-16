@@ -22,8 +22,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -33,10 +33,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Configure Pages
+        id: pages
         if: github.event_name != 'pull_request'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Install dependencies and build docs
+        env:
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            DOCS_BASE="${PAGES_BASE_PATH%/}/"
+          else
+            DOCS_BASE="/labwarden/"
+          fi
+          export DOCS_BASE
           scripts/docs.sh ci --no-audit --no-fund
           scripts/docs.sh run build
       - name: Upload Pages artifact
