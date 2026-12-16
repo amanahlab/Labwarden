@@ -277,6 +277,8 @@ func (q *Queue) Stop(ctx context.Context) error {
 		defer cancel()
 		err = q.client.StopAndCancel(cctx)
 	}
+	_, _ = q.db.Exec(`PRAGMA optimize`)
+	_, _ = q.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return errors.Join(err, q.db.Close())
 }
 

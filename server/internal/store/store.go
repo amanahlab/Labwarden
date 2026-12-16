@@ -76,6 +76,8 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error {
 	s.r.Close()
+	_, _ = s.w.Exec(`PRAGMA optimize`)
+	_, _ = s.w.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return s.w.Close()
 }
 

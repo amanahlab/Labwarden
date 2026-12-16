@@ -140,3 +140,20 @@ func TestHousekeepingRunsAndStopsOnCancel(t *testing.T) {
 		t.Errorf("unexpected error in housekeeping logs: %s", logs.b.String())
 	}
 }
+
+func TestStartHousekeepingStopsBeforeStoreClose(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "labwarden.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &lockedBuf{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
+	stop := startHousekeeping(t.Context(), st, log, false)
+	stop()
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close after stop: %v", err)
+	}
+	if strings.Contains(logs.b.String(), "level=ERROR") {
+		t.Errorf("housekeeping raced st.Close: %s", logs.b.String())
+	}
+}

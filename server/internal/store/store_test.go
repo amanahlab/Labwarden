@@ -2395,3 +2395,33 @@ func TestSummaryNewLast7dNoConcatCollision(t *testing.T) {
 		t.Fatalf("Summary.NewLast7d = %d, want 2 (no string-concat collision)", sum.NewLast7d)
 	}
 }
+
+func TestCloseOptimizesAndCheckpointsWAL(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "close.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Summary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if info, err := os.Stat(dbPath + "-wal"); err == nil && info.Size() > 0 {
+		t.Fatalf("WAL file not truncated on Close: %d bytes", info.Size())
+	}
+	raw, err := sql.Open("sqlite", sqliteDSN(dbPath, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var statRows int
+	if err := raw.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
+		t.Fatalf("expected PRAGMA optimize on Close to populate sqlite_stat1: rows=%d err=%v", statRows, err)
+	}
+}

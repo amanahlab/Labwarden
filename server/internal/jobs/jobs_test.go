@@ -763,3 +763,47 @@ func TestQueueOpenPragmasAndURIEncoding(t *testing.T) {
 		t.Fatalf("queue cache_size = %d (%v), want -8000", cacheSize, err)
 	}
 }
+
+func TestQueueStopOptimizesAndCheckpointsWAL(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(dir, "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	qPath := filepath.Join(dir, "queue.db")
+	q, err := Open(ctx, Config{Path: qPath, ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.EnqueueRematchAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Stats(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := q.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if info, err := os.Stat(qPath + "-wal"); err == nil && info.Size() > 0 {
+		t.Fatalf("queue WAL file not truncated on Stop: %d bytes", info.Size())
+	}
+	raw, err := sql.Open("sqlite", queueDSN(qPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var statRows int
+	if err := raw.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
+		t.Fatalf("expected PRAGMA optimize on Queue.Stop to populate sqlite_stat1: rows=%d err=%v", statRows, err)
+	}
+}

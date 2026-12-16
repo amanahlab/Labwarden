@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // TZ works in images without zoneinfo
@@ -236,7 +237,8 @@ func run(log *slog.Logger) error {
 			log.Error("stop jobs", "err", err)
 		}
 	}()
-	go housekeeping(ctx, st, log, authOff)
+	stopHousekeeping := startHousekeeping(ctx, st, log, authOff)
+	defer stopHousekeeping()
 
 	srv := api.New(api.Config{
 		Version: version, AdminPassword: adminPw, SessionKey: key,
@@ -299,6 +301,22 @@ func sessionKey(path string) ([]byte, error) {
 		return nil, err
 	}
 	return b, os.WriteFile(path, b, 0o600)
+}
+
+// startHousekeeping runs housekeeping in a tracked goroutine and returns a
+// stop function that cancels it and waits for it to exit before st.Close().
+func startHousekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) func() {
+	hkCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		housekeeping(hkCtx, st, log, authOff)
+	}()
+	return func() {
+		cancel()
+		wg.Wait()
+	}
 }
 
 // housekeeping keeps one trend point per day, bounds the event log and drops
