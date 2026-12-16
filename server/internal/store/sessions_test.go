@@ -86,3 +86,33 @@ func TestSessions(t *testing.T) {
 		t.Fatal("sessions survived DeleteAllSessions")
 	}
 }
+
+func TestValidSessionSucceedsWhenWriterBusy(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	const fp, idle = "fp-busy", 24 * time.Hour
+
+	id, err := s.CreateSession(ctx, "192.0.2.1", "test", fp, 7*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Age last_seen past the 1-minute throttle so ValidSession attempts a write.
+	if _, err := s.w.ExecContext(ctx, `UPDATE sessions SET last_seen = ? WHERE id_hash = ?`,
+		stamp(time.Now().Add(-2*time.Hour)), hashToken(id)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the sole writer connection open so any write blocks deterministically.
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	shortCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	ok, err := s.ValidSession(shortCtx, id, fp, idle)
+	if err != nil || !ok {
+		t.Fatalf("ValidSession under busy writer = (%v, %v), want (true, nil)", ok, err)
+	}
+}

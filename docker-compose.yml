@@ -7,6 +7,8 @@ services:
     # Release tag + multi-arch index digest (docker buildx imagetools inspect).
     image: ghcr.io/coronas2k/labwarden:0.6.0@sha256:7cb2cae4ae37cb8a275eee0dbd855a091ed1faf3f7c790ecddb85910db2494d5
     restart: unless-stopped
+    # Exceeds HTTP (15s) + queue (20s + 5s) shutdown budgets so SQLite checkpoints cleanly.
+    stop_grace_period: 45s
     # Writes only to /data (TMPDIR included); needs no capabilities.
     read_only: true
     cap_drop: [ALL]

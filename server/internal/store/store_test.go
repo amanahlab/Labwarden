@@ -2241,3 +2241,206 @@ func TestCentralTargetLifecycle(t *testing.T) {
 		t.Fatalf("GetCentralTarget after delete: err = %v, want ErrNoRows", err)
 	}
 }
+
+func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "dir #1 %20?q")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "labwarden.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	defer st.Close()
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("db file not created at exact URI-encoded path %q: %v", dbPath, err)
+	}
+
+	var mode string
+	var busy, fk, syncMode, tempStore, cacheSize int
+	if err := st.w.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("writer journal_mode = %q (%v), want wal", mode, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 10000 {
+		t.Fatalf("writer busy_timeout = %d (%v), want 10000", busy, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("writer foreign_keys = %d (%v), want 1", fk, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
+		t.Fatalf("writer synchronous = %d (%v), want 1", syncMode, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("writer temp_store = %d (%v), want 2 (MEMORY)", tempStore, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil || cacheSize != -16000 {
+		t.Fatalf("writer cache_size = %d (%v), want -16000", cacheSize, err)
+	}
+	// _dqs=false rejects double-quoted string literals.
+	var dqsTest string
+	if err := st.w.QueryRowContext(ctx, `SELECT "not_a_column"`).Scan(&dqsTest); err == nil {
+		t.Fatalf("expected _dqs=false to reject double-quoted string literal, got %q", dqsTest)
+	}
+	// _defensive=true turns PRAGMA writable_schema=ON into a no-op.
+	if _, err := st.w.ExecContext(ctx, `PRAGMA writable_schema = ON`); err != nil {
+		t.Fatalf("PRAGMA writable_schema: %v", err)
+	}
+	var writable int
+	if err := st.w.QueryRowContext(ctx, `PRAGMA writable_schema`).Scan(&writable); err != nil || writable != 0 {
+		t.Fatalf("writer writable_schema = %d (%v), want 0 (_defensive=true)", writable, err)
+	}
+
+	// Reader PRAGMAs and read-only enforcement.
+	var qOnly, rBusy, rTemp, rCache int
+	if err := st.r.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&qOnly); err != nil || qOnly != 1 {
+		t.Fatalf("reader query_only = %d (%v), want 1", qOnly, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&rBusy); err != nil || rBusy != 10000 {
+		t.Fatalf("reader busy_timeout = %d (%v), want 10000", rBusy, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&rTemp); err != nil || rTemp != 2 {
+		t.Fatalf("reader temp_store = %d (%v), want 2", rTemp, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&rCache); err != nil || rCache != -8000 {
+		t.Fatalf("reader cache_size = %d (%v), want -8000", rCache, err)
+	}
+	if _, err := st.r.ExecContext(ctx, `INSERT INTO events(ts, level, source, message) VALUES ('2026-01-01T00:00:00Z','info','test','ro')`); err == nil {
+		t.Fatal("expected write on reader pool to fail")
+	}
+
+	// Reader pool keeps >2 idle connections after parallel bursts (SetMaxIdleConns(8)).
+	const conns = 6
+	ready := make(chan struct{}, conns)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(conns)
+	for range conns {
+		go func() {
+			defer wg.Done()
+			c, err := st.r.Conn(ctx)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			var one int
+			_ = c.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+			ready <- struct{}{}
+			<-release
+		}()
+	}
+	for range conns {
+		<-ready
+	}
+	close(release)
+	wg.Wait()
+	if idle := st.r.Stats().Idle; idle < conns {
+		t.Fatalf("reader idle conns = %d, want >= %d (SetMaxIdleConns(8))", idle, conns)
+	}
+}
+
+func TestCompleteRunExceedsSQLiteVarLimit(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-big", Kind: "docker", Target: "keep-me"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-big", Kind: "docker", Target: "retire-me"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	targets := make([]string, 35000)
+	targets[0] = "keep-me"
+	for i := 1; i < len(targets); i++ {
+		targets[i] = fmt.Sprintf("t-%d", i)
+	}
+	retired, err := s.CompleteRun(ctx, IngestMeta{Host: "docker-big", Kind: "docker"}, "ok", targets)
+	if err != nil {
+		t.Fatalf("CompleteRun(%d targets): %v", len(targets), err)
+	}
+	if retired != 1 {
+		t.Fatalf("retired = %d, want 1", retired)
+	}
+}
+
+func TestSummaryNewLast7dNoConcatCollision(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	ts := now()
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'vm-1', 'vm', 'lab', ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (1, 1, '/', 'filesystem', 1, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (1, 1, 1, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"CVE-1", "CVE-1a"} {
+		if _, err := s.w.ExecContext(ctx, `INSERT INTO vulns(id, severity, risk, first_seen, updated_at) VALUES (?, 'High', 5.0, ?, ?)`, id, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen)
+		VALUES (1, 'CVE-1', 'High', 4, 'ab', '1.0', 'deb', '/a', 'fixed', ?),
+		       (1, 'CVE-1a', 'High', 4, 'b', '1.0', 'deb', '/b', 'fixed', ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.Summary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.NewLast7d != 2 {
+		t.Fatalf("Summary.NewLast7d = %d, want 2 (no string-concat collision)", sum.NewLast7d)
+	}
+}
+
+func TestCloseOptimizesAndCheckpointsWAL(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "close.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Summary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if info, err := os.Stat(dbPath + "-wal"); err == nil && info.Size() > 0 {
+		t.Fatalf("WAL file not truncated on Close: %d bytes", info.Size())
+	}
+	roDSN, err := sqliteDSN(dbPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", roDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var statRows int
+	if err := raw.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
+		t.Fatalf("expected PRAGMA optimize on Close to populate sqlite_stat1: rows=%d err=%v", statRows, err)
+	}
+}
+
+func TestOpenRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(filepath.Join("data", "labwarden.db"))
+	if err != nil {
+		t.Fatalf("Open(relative path): %v", err)
+	}
+	defer st.Close()
+	if err := st.Ping(t.Context()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+}

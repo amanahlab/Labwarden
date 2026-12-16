@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
+	"path/filepath"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -98,16 +100,37 @@ type Queue struct {
 	daily  cron.Schedule // the DB update
 }
 
+func queueDSN(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	q.Set("_busy_timeout", "10000")
+	q.Set("_journal_mode", "WAL")
+	q.Set("_foreign_keys", "1")
+	q.Set("_synchronous", "NORMAL")
+	q.Set("_txlock", "immediate")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "cache_size(-8000)")
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
+	return u.String(), nil
+}
+
 // Open opens queue.db, migrates River's schema and builds the client; Start runs it.
 func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner, log *slog.Logger) (*Queue, error) {
 	// River's SQLite driver needs a single connection: it runs maintenance
 	// in parallel and would otherwise hit SQLITE_BUSY.
-	db, err := sql.Open("sqlite", "file:"+cfg.Path+
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)")
+	dsn, err := queueDSN(cfg.Path)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	drv := riversqlite.New(db)
 	mig, err := rivermigrate.New(drv, nil)
 	if err == nil {
@@ -262,6 +285,8 @@ func (q *Queue) Stop(ctx context.Context) error {
 		defer cancel()
 		err = q.client.StopAndCancel(cctx)
 	}
+	_, _ = q.db.Exec(`PRAGMA optimize`)
+	_, _ = q.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return errors.Join(err, q.db.Close())
 }
 

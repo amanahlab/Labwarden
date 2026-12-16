@@ -174,6 +174,58 @@ func TestRunImagesLimits(t *testing.T) {
 	}
 }
 
+func TestRunTargetsLimit(t *testing.T) {
+	ts, st := newTestServer(t)
+	cred := enroll(t, st, "docker-1")
+	many := make([]string, maxTargets+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("img-%d", i)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"host":    "docker-1",
+		"kind":    "docker",
+		"run_id":  "r-limit",
+		"status":  "ok",
+		"targets": many,
+	})
+	if code, _ := postAgent(t, ts, cred, "/api/v1/ingest/run", string(payload)); code != http.StatusBadRequest {
+		t.Fatalf("%d targets: status %d, want 400", len(many), code)
+	}
+	// Error runs never retire targets, so an oversized target list must not block
+	// recording the failure or updating the host's running container inventory.
+	errPayload, _ := json.Marshal(map[string]any{
+		"host":    "docker-1",
+		"kind":    "docker",
+		"run_id":  "r-limit-err",
+		"status":  "error",
+		"targets": many,
+		"images":  []imageIn{{Container: "web", Ref: "nginx:1.27", ImageID: imgA}},
+	})
+	if code, _ := postAgent(t, ts, cred, "/api/v1/ingest/run", string(errPayload)); code != http.StatusAccepted {
+		t.Fatalf("error run with %d targets: status %d, want 202", len(many), code)
+	}
+}
+
+func TestRunImagesUTF8BoundaryContainerName(t *testing.T) {
+	ts, st := newTestServer(t)
+	cred := enroll(t, st, "docker-utf8")
+	c := login(t, ts, testPassword)
+	// 255 ASCII bytes + 2-byte UTF-8 rune splits the rune at byte 256 if sliced raw.
+	longName := strings.Repeat("a", 255) + "é"
+	imgs, _ := json.Marshal([]imageIn{{Container: longName, Ref: "nginx:1.27", ImageID: imgA}})
+	body := fmt.Sprintf(`{"host":"docker-utf8","kind":"docker","run_id":"r1","status":"ok","images":%s}`, imgs)
+	if code, _ := postAgent(t, ts, cred, "/api/v1/ingest/run", body); code != http.StatusAccepted {
+		t.Fatalf("status %d, want 202", code)
+	}
+	var list struct {
+		Total int `json:"total"`
+	}
+	getJSON(t, c, ts.URL+"/api/v1/images", &list)
+	if list.Total != 1 {
+		t.Fatalf("images total = %d, want 1 (UTF-8 boundary container name was deleted)", list.Total)
+	}
+}
+
 func TestImageChecksOff(t *testing.T) {
 	ts, _ := newTestServer(t) // the test queue has no checker
 	c := login(t, ts, testPassword)

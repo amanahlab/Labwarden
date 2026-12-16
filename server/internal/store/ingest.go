@@ -145,6 +145,10 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 			}
 			prev[v+"|"+n+"|"+t+"|"+l] = fs
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
 		rows.Close()
 	}
 
@@ -364,10 +368,12 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 		q := `UPDATE targets SET retired_at=? WHERE host_id=? AND retired_at IS NULL`
 		args := []any{now(), hostID}
 		if len(targets) > 0 { // an empty list retires every target
-			q += ` AND name NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(targets)), ",") + `)`
-			for _, t := range targets {
-				args = append(args, t)
+			raw, err := json.Marshal(targets)
+			if err != nil {
+				return 0, err
 			}
+			q += ` AND name NOT IN (SELECT value FROM json_each(?))`
+			args = append(args, string(raw))
 		}
 		res, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {

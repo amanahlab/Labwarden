@@ -6,10 +6,14 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
+
+var initSQLiteOnce sync.Once
 
 // Store wraps a single-writer SQLite database plus a reader pool.
 type Store struct {
@@ -19,33 +23,74 @@ type Store struct {
 	onIngest func(IngestMeta, *IngestResult)
 }
 
-func Open(path string) (*Store, error) {
-	q := url.Values{}
-	for _, p := range []string{"journal_mode(WAL)", "busy_timeout(10000)", "foreign_keys(1)", "synchronous(NORMAL)"} {
-		q.Add("_pragma", p)
+func sqliteDSN(path string, readOnly bool) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
 	}
-	dsn := "file:" + path + "?" + q.Encode()
+	q := url.Values{}
+	q.Set("_busy_timeout", "10000")
+	q.Set("_dqs", "false")
+	q.Set("_defensive", "true")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	if readOnly {
+		q.Set("mode", "ro")
+		q.Set("_query_only", "1")
+		q.Add("_pragma", "cache_size(-8000)")
+	} else {
+		q.Set("_journal_mode", "WAL")
+		q.Set("_foreign_keys", "1")
+		q.Set("_synchronous", "NORMAL")
+		q.Set("_txlock", "immediate")
+		q.Add("_pragma", "cache_size(-16000)")
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
+	return u.String(), nil
+}
 
-	w, err := sql.Open("sqlite", dsn)
+func Open(path string) (*Store, error) {
+	initSQLiteOnce.Do(func() {
+		_, _ = sqlite.Fdatasync(true)
+	})
+
+	wDSN, err := sqliteDSN(path, false)
+	if err != nil {
+		return nil, err
+	}
+	w, err := sql.Open("sqlite", wDSN)
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
+	w.SetMaxIdleConns(1)
 	if err := migrate(w); err != nil {
 		w.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	r, err := sql.Open("sqlite", dsn+"&mode=ro")
+	rDSN, err := sqliteDSN(path, true)
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	r, err := sql.Open("sqlite", rDSN)
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
 	r.SetMaxOpenConns(8)
+	r.SetMaxIdleConns(8)
+	if err := r.Ping(); err != nil {
+		r.Close()
+		w.Close()
+		return nil, err
+	}
 	return &Store{w: w, r: r}, nil
 }
 
 func (s *Store) Close() error {
 	s.r.Close()
+	_, _ = s.w.Exec(`PRAGMA optimize`)
+	_, _ = s.w.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return s.w.Close()
 }
 

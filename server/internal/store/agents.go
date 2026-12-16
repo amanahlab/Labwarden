@@ -193,15 +193,30 @@ func (s *Store) Enroll(ctx context.Context, token, host, ip string) (string, err
 // or ErrUnauthorized.
 func (s *Store) VerifyCredential(ctx context.Context, plain, ip string) (string, error) {
 	var id int64
-	var host string
-	err := s.r.QueryRowContext(ctx, `SELECT id, host FROM agent_credentials WHERE hash=? AND revoked_at IS NULL`, hashToken(plain)).Scan(&id, &host)
+	var host, lastIP string
+	var lastUsed sql.NullString
+	err := s.r.QueryRowContext(ctx, `SELECT id, host, last_used, last_ip FROM agent_credentials WHERE hash=? AND revoked_at IS NULL`,
+		hashToken(plain)).Scan(&id, &host, &lastUsed, &lastIP)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrUnauthorized
 	}
 	if err != nil {
 		return "", err
 	}
-	_, _ = s.w.ExecContext(ctx, `UPDATE agent_credentials SET last_used=?, last_ip=? WHERE id=?`, now(), ip, id)
+	t := time.Now().UTC()
+	stale := !lastUsed.Valid || lastUsed.String == "" || lastIP != ip
+	if !stale {
+		if used, err := time.Parse(time.RFC3339, lastUsed.String); err != nil || t.Sub(used) >= time.Minute {
+			stale = true
+		}
+	}
+	if stale {
+		uctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		_, _ = s.w.ExecContext(uctx, `UPDATE agent_credentials SET last_used=?, last_ip=?
+			WHERE id=? AND (last_used IS NULL OR last_used = '' OR last_used <= ? OR last_ip <> ?)`,
+			stamp(t), ip, id, stamp(t.Add(-time.Minute)), ip)
+		cancel()
+	}
 	return host, nil
 }
 

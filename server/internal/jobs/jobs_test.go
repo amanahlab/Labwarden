@@ -710,3 +710,132 @@ func TestDBUpdateWorkerUpdateQueuesRematch(t *testing.T) {
 		t.Fatalf("rematch_all jobs after retry while pending = %d, want 1", got)
 	}
 }
+
+func TestQueueOpenPragmasAndURIEncoding(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "queue #1 %20?q")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(t.TempDir(), "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	qPath := filepath.Join(dir, "queue.db")
+	q, err := Open(ctx, Config{Path: qPath, ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", qPath, err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = q.Stop(stopCtx)
+	})
+	if _, err := os.Stat(qPath); err != nil {
+		t.Fatalf("queue db not created at exact URI-encoded path %q: %v", qPath, err)
+	}
+
+	var mode string
+	var busy, fk, syncMode, tempStore, cacheSize int
+	if err := q.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("queue journal_mode = %q (%v), want wal", mode, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 10000 {
+		t.Fatalf("queue busy_timeout = %d (%v), want 10000", busy, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("queue foreign_keys = %d (%v), want 1", fk, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
+		t.Fatalf("queue synchronous = %d (%v), want 1", syncMode, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("queue temp_store = %d (%v), want 2", tempStore, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil || cacheSize != -8000 {
+		t.Fatalf("queue cache_size = %d (%v), want -8000", cacheSize, err)
+	}
+}
+
+func TestQueueStopOptimizesAndCheckpointsWAL(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(dir, "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	qPath := filepath.Join(dir, "queue.db")
+	q, err := Open(ctx, Config{Path: qPath, ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.EnqueueRematchAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Stats(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := q.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if info, err := os.Stat(qPath + "-wal"); err == nil && info.Size() > 0 {
+		t.Fatalf("queue WAL file not truncated on Stop: %d bytes", info.Size())
+	}
+	qDSN, err := queueDSN(qPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", qDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var statRows int
+	if err := raw.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
+		t.Fatalf("expected PRAGMA optimize on Queue.Stop to populate sqlite_stat1: rows=%d err=%v", statRows, err)
+	}
+}
+
+func TestQueueOpenRelativePath(t *testing.T) {
+	ctx := t.Context()
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(t.TempDir(), "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	q, err := Open(ctx, Config{Path: filepath.Join("data", "queue.db"), ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatalf("Open(relative queue path): %v", err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := q.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}

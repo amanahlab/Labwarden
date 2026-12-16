@@ -270,3 +270,62 @@ func TestConcurrentEnroll(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifyCredentialThrottlesWritesAndSurvivesBusyWriter(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	_, tok, err := s.CreateToken(ctx, "lab", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := s.Enroll(ctx, tok, "vm-throttle", "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First verify records last_used.
+	if host, err := s.VerifyCredential(ctx, cred, "192.0.2.1"); err != nil || host != "vm-throttle" {
+		t.Fatalf("first verify = (%q, %v)", host, err)
+	}
+
+	// Hold the sole writer connection; a repeat verify within 1 minute from the
+	// same IP must NOT touch s.w at all (WaitCount must stay unchanged).
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeWaits := s.w.Stats().WaitCount
+	shortCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	host, err := s.VerifyCredential(shortCtx, cred, "192.0.2.1")
+	cancel()
+	if err != nil || host != "vm-throttle" {
+		tx.Rollback()
+		t.Fatalf("throttled verify = (%q, %v)", host, err)
+	}
+	if afterWaits := s.w.Stats().WaitCount; afterWaits != beforeWaits {
+		tx.Rollback()
+		t.Fatalf("throttled VerifyCredential queued on writer: WaitCount %d -> %d", beforeWaits, afterWaits)
+	}
+	tx.Rollback()
+
+	// Changing IP updates last_ip immediately even within 1 minute.
+	if host, err := s.VerifyCredential(ctx, cred, "192.0.2.99"); err != nil || host != "vm-throttle" {
+		t.Fatalf("verify new ip = (%q, %v)", host, err)
+	}
+	creds, err := s.ListCredentials(ctx)
+	if err != nil || len(creds) != 1 || creds[0].LastIP != "192.0.2.99" {
+		t.Fatalf("creds after IP change = %+v, %v", creds, err)
+	}
+
+	// Aging last_used past 1 minute causes the next verify to refresh it.
+	if _, err := s.w.ExecContext(ctx, `UPDATE agent_credentials SET last_used = ? WHERE host = ?`,
+		stamp(time.Now().Add(-5*time.Minute)), "vm-throttle"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyCredential(ctx, cred, "192.0.2.99"); err != nil {
+		t.Fatal(err)
+	}
+	creds, _ = s.ListCredentials(ctx)
+	if used, err := time.Parse(time.RFC3339, creds[0].LastUsed); err != nil || time.Since(used) > time.Minute {
+		t.Fatalf("last_used not refreshed after 5m: %q (%v)", creds[0].LastUsed, err)
+	}
+}

@@ -78,7 +78,7 @@ func (s *Store) Summary(ctx context.Context) (*Summary, error) {
 	}
 	var last sql.NullString
 	if err := q(`SELECT (SELECT COUNT(*) FROM targets WHERE retired_at IS NULL),
-		(SELECT COUNT(DISTINCT vuln_id||pkg_name||host_id) FROM `+activeCF+` AND first_seen >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days')),
+		(SELECT COUNT(DISTINCT vuln_id||char(31)||pkg_name||char(31)||host_id) FROM `+activeCF+` AND first_seen >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days')),
 		(SELECT COUNT(*) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')),
 		(SELECT MAX(received_at) FROM scans)`, &out.Targets, &out.NewLast7d, &out.Scans24h, &last); err != nil {
 		return nil, err
