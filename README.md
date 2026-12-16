@@ -26,7 +26,7 @@ A homelab vulnerability dashboard. Agents on your VMs and Docker hosts catalog t
 
 ## Quick start
 
-Everything runs in Docker (Compose v2.24 or newer). For a real deployment (HTTPS with Caddy or nginx, agents with and without Docker, backups), follow the step-by-step [setup guides](docs/setup/README.md).
+Everything runs in Docker (Compose v2.24 or newer). Full documentation is published at **[coronas2k.github.io/labwarden](https://coronas2k.github.io/labwarden/)** — including [Quick Start](https://coronas2k.github.io/labwarden/getting-started/quick-start), [Setup Guides](docs/setup/README.md) (HTTPS with Caddy or nginx, Linux and Docker agents, backups), [Configuration Reference](docs/reference/server-configuration.md), [HTTP API](docs/reference/api.md), and [Security Architecture](docs/security-architecture.md).
 
 ```bash
 mkdir labwarden && cd labwarden

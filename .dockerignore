@@ -2,6 +2,8 @@
 **/node_modules
 web/coverage
 web/dist
+docs/.vitepress/dist
+docs/.vitepress/cache
 data
 .env
 .env.*

@@ -47,6 +47,7 @@ Project rules for coding agents. `CLAUDE.md` holds the same rules. Change both f
 | Weekly Grype scan of the published images (pinned Grype from the Dockerfile) into the Security tab | `.github/workflows/image-scan.yml` |
 | Weekly and manual full-stack E2E workflow (`scripts/e2e.sh`) | `.github/workflows/e2e.yml` |
 | Setup guides for users (Compose, agents, Caddy, nginx) | `docs/setup/` |
+| Documentation site (VitePress, published to GitHub Pages by `.github/workflows/docs.yml`) | `docs/`, `scripts/docs.sh` |
 | Logo masters, guidelines, generator scripts (dashboard copies in `web/public/` and `web/src/assets/brand/`) | `docs/brand/` |
 | Release: release PRs and tags (release-please), then multi-arch (amd64 + arm64) images to GHCR, release notes and the pin PR | `.github/workflows/release-please.yml`, `release-please-config.json`, `.github/workflows/release.yml` |
 | Weekly dependency-update PRs (reviewed, never auto-merged) | `.github/dependabot.yml` |
@@ -58,6 +59,7 @@ scripts/test.sh          # go vet + go test + web lint/test/typecheck/build, all
 scripts/test.sh go web    # only these sections (go, web, vuln, shell); CI runs each as a parallel job (LABWARDEN_COVERAGE=1 reports and enforces floors)
 scripts/e2e.sh           # full stack + testbed, asserts known CVEs arrive in the dashboard
 scripts/screenshots.sh   # every page, light and dark, three widths, into screenshots/ (gitignored)
+scripts/docs.sh run build  # build VitePress docs site and check internal links in a container
 scripts/dev-env.sh       # .env with dev secrets and COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml
 docker compose up -d --build   # dashboard built from source on http://localhost:8080
 ```

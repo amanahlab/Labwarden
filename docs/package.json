@@ -1,0 +1,16 @@
+{
+  "name": "labwarden-docs",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev . --host 0.0.0.0 --port 5173",
+    "build": "vitepress build .",
+    "preview": "vitepress preview . --host 0.0.0.0 --port 4173"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "5.3.1",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "vitepress": "1.6.4"
+  }
+}
