@@ -4,7 +4,7 @@
 // A release build embeds the agent image published with it (release.yml passes
 // AGENT_IMAGE to the Dockerfile). Other builds use this pin of the latest
 // release: tag + multi-arch index digest (docker buildx imagetools inspect).
-export const agentImage = import.meta.env.VITE_AGENT_IMAGE || "ghcr.io/amanahlab/labwarden-agent:0.5.0@sha256:f0d986f650086000ac36bfb198f3382a9731033d8eb82a8162347669c4000184"
+export const agentImage = import.meta.env.VITE_AGENT_IMAGE || "ghcr.io/coronas2k/labwarden-agent:0.6.0@sha256:9e442e6a7a648484376054db61bb750789b0acfed4a9612e472e4a81549cdb7f"
 
 export const TTL_OPTIONS: [string, string][] = [
   ["1", "Expires in 1 hour"],

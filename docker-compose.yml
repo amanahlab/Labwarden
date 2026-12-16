@@ -5,7 +5,7 @@ name: labwarden
 services:
   labwarden:
     # Release tag + multi-arch index digest (docker buildx imagetools inspect).
-    image: ghcr.io/amanahlab/labwarden:0.5.0@sha256:0492674b66c8a90476444d913a660ed61fe268de48184d3468762d932c739f34
+    image: ghcr.io/coronas2k/labwarden:0.6.0@sha256:7cb2cae4ae37cb8a275eee0dbd855a091ed1faf3f7c790ecddb85910db2494d5
     restart: unless-stopped
     # Writes only to /data (TMPDIR included); needs no capabilities.
     read_only: true
