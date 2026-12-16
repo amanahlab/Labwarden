@@ -16,6 +16,10 @@ import (
 
 var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+// maxTargets caps the target names one run may report; rejecting instead of
+// truncating avoids retiring live targets beyond the limit.
+const maxTargets = 2000
+
 // hostKinds an agent may report; "central" hosts belong to the server.
 var hostKinds = map[string]bool{"vm": true, "docker": true, "host": true}
 
@@ -214,6 +218,10 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 		s.event(r, "info", "agent", m.Host, m.RunID, orDefault(msg, "scan run started"))
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 	case "ok", "error":
+		if len(in.Targets) > maxTargets {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("at most %d targets per run", maxTargets))
+			return
+		}
 		// nil = the agent sent no target list (retire nothing); an empty list
 		// means the run succeeded and found no targets (retire them all).
 		var targets []string

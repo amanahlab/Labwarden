@@ -174,6 +174,25 @@ func TestRunImagesLimits(t *testing.T) {
 	}
 }
 
+func TestRunTargetsLimit(t *testing.T) {
+	ts, st := newTestServer(t)
+	cred := enroll(t, st, "docker-1")
+	many := make([]string, maxTargets+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("img-%d", i)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"host":    "docker-1",
+		"kind":    "docker",
+		"run_id":  "r-limit",
+		"status":  "ok",
+		"targets": many,
+	})
+	if code, _ := postAgent(t, ts, cred, "/api/v1/ingest/run", string(payload)); code != http.StatusBadRequest {
+		t.Fatalf("%d targets: status %d, want 400", len(many), code)
+	}
+}
+
 func TestImageChecksOff(t *testing.T) {
 	ts, _ := newTestServer(t) // the test queue has no checker
 	c := login(t, ts, testPassword)

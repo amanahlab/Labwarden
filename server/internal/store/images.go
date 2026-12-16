@@ -105,10 +105,16 @@ func (s *Store) ReplaceHostImages(ctx context.Context, host string, imgs []Conta
 	q := `DELETE FROM container_images WHERE host_id=?`
 	args := []any{hostID}
 	if len(imgs) > 0 {
-		q += ` AND container NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(imgs)), ",") + `)`
-		for _, c := range imgs {
-			args = append(args, c.Container)
+		names := make([]string, len(imgs))
+		for i, c := range imgs {
+			names[i] = c.Container
 		}
+		raw, err := json.Marshal(names)
+		if err != nil {
+			return err
+		}
+		q += ` AND container NOT IN (SELECT value FROM json_each(?))`
+		args = append(args, string(raw))
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return err

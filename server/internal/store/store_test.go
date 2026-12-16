@@ -2339,3 +2339,59 @@ func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
 		t.Fatalf("reader idle conns = %d, want >= %d (SetMaxIdleConns(8))", idle, conns)
 	}
 }
+
+func TestCompleteRunExceedsSQLiteVarLimit(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-big", Kind: "docker", Target: "keep-me"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-big", Kind: "docker", Target: "retire-me"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	targets := make([]string, 35000)
+	targets[0] = "keep-me"
+	for i := 1; i < len(targets); i++ {
+		targets[i] = fmt.Sprintf("t-%d", i)
+	}
+	retired, err := s.CompleteRun(ctx, IngestMeta{Host: "docker-big", Kind: "docker"}, "ok", targets)
+	if err != nil {
+		t.Fatalf("CompleteRun(%d targets): %v", len(targets), err)
+	}
+	if retired != 1 {
+		t.Fatalf("retired = %d, want 1", retired)
+	}
+}
+
+func TestSummaryNewLast7dNoConcatCollision(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	ts := now()
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'vm-1', 'vm', 'lab', ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (1, 1, '/', 'filesystem', 1, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (1, 1, 1, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"CVE-1", "CVE-1a"} {
+		if _, err := s.w.ExecContext(ctx, `INSERT INTO vulns(id, severity, risk, first_seen, updated_at) VALUES (?, 'High', 5.0, ?, ?)`, id, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen)
+		VALUES (1, 'CVE-1', 'High', 4, 'ab', '1.0', 'deb', '/a', 'fixed', ?),
+		       (1, 'CVE-1a', 'High', 4, 'b', '1.0', 'deb', '/b', 'fixed', ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.Summary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.NewLast7d != 2 {
+		t.Fatalf("Summary.NewLast7d = %d, want 2 (no string-concat collision)", sum.NewLast7d)
+	}
+}

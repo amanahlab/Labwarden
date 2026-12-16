@@ -112,3 +112,18 @@ func TestDigestAndHostStatuses(t *testing.T) {
 		t.Fatalf("DigestSummary = %+v", d)
 	}
 }
+
+func TestPendingAlertsLargeBatchExceedsSQLiteVarLimit(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	ids := make([]int64, 35000)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	if _, err := s.BumpPendingAlertAttempts(ctx, ids, 3); err != nil {
+		t.Fatalf("BumpPendingAlertAttempts(%d ids): %v", len(ids), err)
+	}
+	if err := s.DeletePendingAlerts(ctx, ids); err != nil {
+		t.Fatalf("DeletePendingAlerts(%d ids): %v", len(ids), err)
+	}
+}
