@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.7.0](https://github.com/coronas2k/labwarden/compare/v0.6.0...v0.7.0) (2026-12-17)
+
+
+### Features
+
+* **store,api:** add Store.StreamFindings for single-snapshot CSV export ([e598ae3](https://github.com/coronas2k/labwarden/commit/e598ae3f3423fb37a16a23ef077f92ee95c7b680))
+
+
+### Bug Fixes
+
+* **jobs,store,api:** chunk InsertMany counts, handle malformed last_run and check CSV flush errors ([6591e51](https://github.com/coronas2k/labwarden/commit/6591e5195677ab8a300272e272d485df5ad203c2))
+* **server:** track housekeeping on shutdown, checkpoint WAL on close and set stop_grace_period ([be5cfaf](https://github.com/coronas2k/labwarden/commit/be5cfaf4538a15b33c58ec3d39ccea9e900d4b93))
+* **sqlite:** harden DSN configuration, auth write contention, input bounds and shutdown checkpointing ([2fc6112](https://github.com/coronas2k/labwarden/commit/2fc6112f08bb471cfa8428253d6ddabf9126e417))
+* **store,api:** make triage validation and run-end image updates atomic ([4686b55](https://github.com/coronas2k/labwarden/commit/4686b554a34fb1a6d3c87ad97784a715a7c5a2db))
+* **store,api:** reject oversized target lists, use json_each for IN lists and delimit Summary distinct key ([c7b013c](https://github.com/coronas2k/labwarden/commit/c7b013c1e304211d3b4ced8d4dd83807f6055db2))
+* **store,jobs,api:** resolve relative SQLite paths, cut clean() on UTF-8 boundaries and allow error runs with oversized target lists ([0b0522e](https://github.com/coronas2k/labwarden/commit/0b0522e34db7d4b27d920f4f8cd4f576d0cf842e))
+* **store,jobs:** fix SQLite DSN pragma order, txlock, pool sizing and URI encoding ([cec2301](https://github.com/coronas2k/labwarden/commit/cec2301fc94feadad5fbc26f070f8ebb3b546256))
+* **store:** harden lazy stats_daily refresh and drop redundant findings_scan ([3e1af18](https://github.com/coronas2k/labwarden/commit/3e1af18ba42ec08713ca75c73b82d27eae0f90e3))
+* **store:** throttle auth telemetry writes and check rows.Err in ingest/images ([59c685e](https://github.com/coronas2k/labwarden/commit/59c685e5d947cb5e6e1dedea579940860b3f864d))
+
+
+### Performance
+
+* **jobs:** batch fan-out with deduplicated InsertMany and relax scan pollInterval ([c87fe65](https://github.com/coronas2k/labwarden/commit/c87fe65121300297c90650c26afb9da34687a8ae))
+* **store,api,jobs:** read-only snapshots, query optimizations, streaming CSV export, and River batching ([562abc1](https://github.com/coronas2k/labwarden/commit/562abc15b04148052e07cd6d4f384ec51e4cbb78))
+* **store:** add migration 14 indexes and periodic PRAGMA optimize ([bd0b190](https://github.com/coronas2k/labwarden/commit/bd0b19067da0f7e9f529301c67ed07a63382a4fa))
+* **store:** decouple stats_daily refresh and gate unused ingest writes ([bcaa5ed](https://github.com/coronas2k/labwarden/commit/bcaa5eddd8b3b32b1fda6506c6eef7642a08a573))
+* **store:** decouple stats_daily refresh, add migration 14 indexes, and make triage/run-end atomic ([080f6b7](https://github.com/coronas2k/labwarden/commit/080f6b733d295f63fc1ee2cd2c0ae1535d5954f5))
+* **store:** use read-only snapshots and eliminate redundant query work ([ffb40fe](https://github.com/coronas2k/labwarden/commit/ffb40fe48de2c4fd709f643cfa846cf672f87897))
+
 ## [0.6.0](https://github.com/coronas2k/labwarden/compare/v0.5.0...v0.6.0) (2026-12-16)
 
 
