@@ -67,27 +67,17 @@ func (s *Server) listVulns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) exportVulns(w http.ResponseWriter, r *http.Request) {
-	p := pageFrom(r)
-	p.Page, p.Size = 1, 500
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="labwarden-findings.csv"`)
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{"host", "group", "target", "vulnerability", "severity", "cvss", "epss", "kev", "package", "version", "type", "fix_state", "fix_versions", "status", "first_seen"})
-	for {
-		page, err := s.st.ListFindings(r.Context(), findingFilter(r), p)
-		if err != nil {
-			s.log.Error("export", "err", err)
-			break
-		}
-		for _, f := range page.Items {
-			_ = cw.Write(csvRow(f.HostName, f.Group, f.TargetName, f.VulnID, f.Severity, fmt.Sprintf("%.1f", f.CVSS),
-				fmt.Sprintf("%.4f", f.EPSS), strconv.FormatBool(f.KEV), f.PkgName, f.PkgVersion, f.PkgType, f.FixState,
-				f.FixVersions, f.Status, f.FirstSeen))
-		}
-		if p.Page*p.Size >= page.Total {
-			break
-		}
-		p.Page++
+	err := s.st.StreamFindings(r.Context(), findingFilter(r), pageFrom(r), func(f store.FindingRow) error {
+		return cw.Write(csvRow(f.HostName, f.Group, f.TargetName, f.VulnID, f.Severity, fmt.Sprintf("%.1f", f.CVSS),
+			fmt.Sprintf("%.4f", f.EPSS), strconv.FormatBool(f.KEV), f.PkgName, f.PkgVersion, f.PkgType, f.FixState,
+			f.FixVersions, f.Status, f.FirstSeen))
+	})
+	if err != nil {
+		s.log.Error("export", "err", err)
 	}
 	cw.Flush()
 }

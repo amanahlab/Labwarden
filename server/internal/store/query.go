@@ -281,6 +281,18 @@ func findingsFrom(f FindingFilter, w *where) string {
 	return ` FROM current_findings cf` + w.sql()
 }
 
+const findingSelectCols = `SELECT cf.id, cf.vuln_id, cf.severity, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.purl, cf.location,
+	cf.fix_state, cf.fix_versions, cf.risk, cf.epss, cf.kev, cf.cvss_score, cf.first_seen, cf.target_id, cf.target_name,
+	cf.host_id, cf.host_name, cf.grp, cf.status`
+
+func scanFinding(rows *sql.Rows) (FindingRow, error) {
+	var r FindingRow
+	err := rows.Scan(&r.ID, &r.VulnID, &r.Severity, &r.PkgName, &r.PkgVersion, &r.PkgType, &r.PURL, &r.Location,
+		&r.FixState, &r.FixVersions, &r.Risk, &r.EPSS, &r.KEV, &r.CVSS, &r.FirstSeen, &r.TargetID, &r.TargetName,
+		&r.HostID, &r.HostName, &r.Group, &r.Status)
+	return r, err
+}
+
 func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*List[FindingRow], error) {
 	p.norm()
 	var w where
@@ -299,23 +311,53 @@ func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*Lis
 	if out.Total == 0 {
 		return out, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT cf.id, cf.vuln_id, cf.severity, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.purl, cf.location,
-		cf.fix_state, cf.fix_versions, cf.risk, cf.epss, cf.kev, cf.cvss_score, cf.first_seen, cf.target_id, cf.target_name,
-		cf.host_id, cf.host_name, cf.grp, cf.status`+base+p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id")+p.limit(), w.args...)
+	rows, err := tx.QueryContext(ctx, findingSelectCols+base+p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id")+p.limit(), w.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var r FindingRow
-		if err := rows.Scan(&r.ID, &r.VulnID, &r.Severity, &r.PkgName, &r.PkgVersion, &r.PkgType, &r.PURL, &r.Location,
-			&r.FixState, &r.FixVersions, &r.Risk, &r.EPSS, &r.KEV, &r.CVSS, &r.FirstSeen, &r.TargetID, &r.TargetName,
-			&r.HostID, &r.HostName, &r.Group, &r.Status); err != nil {
+		r, err := scanFinding(rows)
+		if err != nil {
 			return nil, err
 		}
 		out.Items = append(out.Items, r)
 	}
 	return out, rows.Err()
+}
+
+// StreamFindings iterates every finding matching f in a single read-only
+// transaction, calling fn for each row in p's sort order. Returning a non-nil
+// error from fn stops iteration and returns that error.
+func (s *Store) StreamFindings(ctx context.Context, f FindingFilter, p Page, fn func(FindingRow) error) error {
+	p.norm()
+	var w where
+	f.apply(&w)
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	base := findingsFrom(f, &w)
+	rows, err := tx.QueryContext(ctx, findingSelectCols+base+p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id"), w.args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r, err := scanFinding(rows)
+		if err != nil {
+			return err
+		}
+		if err := fn(r); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // VulnDetail is the full catalog record plus its triage state.

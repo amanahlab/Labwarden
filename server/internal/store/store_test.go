@@ -2925,3 +2925,63 @@ func TestListPackagesPaginateFirstParity(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamFindingsSnapshotAndCancellation(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-stream-1", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.ListFindings(ctx, FindingFilter{}, Page{Page: 1, Size: 500, Sort: "severity", Order: "desc"})
+	if err != nil || want.Total < 2 {
+		t.Fatalf("ListFindings = %+v, %v", want, err)
+	}
+
+	// Single-snapshot isolation: ingesting a second host mid-stream must not
+	// leak into the already-open ReadOnly transaction.
+	var streamed []FindingRow
+	ingestedMidStream := false
+	err = s.StreamFindings(ctx, FindingFilter{}, Page{Sort: "severity", Order: "desc"}, func(r FindingRow) error {
+		streamed = append(streamed, r)
+		if !ingestedMidStream {
+			ingestedMidStream = true
+			if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-stream-2", Kind: "vm"}, rep); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamFindings: %v", err)
+	}
+	if len(streamed) != want.Total {
+		t.Fatalf("streamed %d rows across concurrent ingest, want %d (initial snapshot)", len(streamed), want.Total)
+	}
+	for i := range streamed {
+		if streamed[i].ID != want.Items[i].ID {
+			t.Fatalf("row %d ID = %d, want %d", i, streamed[i].ID, want.Items[i].ID)
+		}
+	}
+
+	// Early stop from callback error stops iteration immediately.
+	stopErr := errors.New("stop early")
+	seen := 0
+	if err := s.StreamFindings(ctx, FindingFilter{}, Page{}, func(r FindingRow) error {
+		seen++
+		return stopErr
+	}); !errors.Is(err, stopErr) || seen != 1 {
+		t.Fatalf("early stop = (%v, seen=%d), want (stopErr, 1)", err, seen)
+	}
+
+	// Context cancellation stops iteration cleanly.
+	cctx, cancel := context.WithCancel(ctx)
+	seen = 0
+	if err := s.StreamFindings(cctx, FindingFilter{}, Page{}, func(r FindingRow) error {
+		seen++
+		cancel()
+		return nil
+	}); !errors.Is(err, context.Canceled) || seen != 1 {
+		t.Fatalf("canceled stream = (%v, seen=%d), want (context.Canceled, 1)", err, seen)
+	}
+}
