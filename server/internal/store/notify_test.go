@@ -127,3 +127,37 @@ func TestPendingAlertsLargeBatchExceedsSQLiteVarLimit(t *testing.T) {
 		t.Fatalf("DeletePendingAlerts(%d ids): %v", len(ids), err)
 	}
 }
+
+func TestNotifyPendingSkippedWhenDisabled(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	s.SetNotificationsEnabled(false)
+
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-off"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NewFindings) == 0 {
+		t.Fatalf("expected IngestResult.NewFindings populated even when notifications are disabled")
+	}
+	pending, err := s.ListPendingAlerts(ctx, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("notify_pending rows with notifications disabled = %d, want 0", len(pending))
+	}
+
+	// Re-enabling restores pending alert queueing.
+	s.SetNotificationsEnabled(true)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-on"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.ListPendingAlerts(ctx, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != len(res.NewFindings) {
+		t.Fatalf("notify_pending rows with notifications enabled = %d, want %d", len(pending), len(res.NewFindings))
+	}
+}

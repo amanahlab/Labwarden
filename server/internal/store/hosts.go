@@ -220,6 +220,9 @@ func (s *Store) UpdateHost(ctx context.Context, id int64, group, notes *string) 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if group != nil {
+		s.markDailyDirty()
+	}
 	return nil
 }
 
@@ -249,7 +252,8 @@ func (s *Store) DeleteHost(ctx context.Context, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return s.RefreshDaily(ctx)
+	s.markDailyDirty()
+	return nil
 }
 
 type TargetRow struct {

@@ -251,7 +251,7 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		retired, err := s.st.CompleteRun(r.Context(), m, in.Status, targets)
+		retired, err := s.st.CompleteRunWithImages(r.Context(), m, in.Status, targets, imgs)
 		if err != nil {
 			s.storeErr(w, r, err)
 			return
@@ -259,10 +259,6 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 		// Listing containers does not depend on the scans, so even a failed
 		// run reports what is running.
 		if imgs != nil {
-			if err := s.st.ReplaceHostImages(r.Context(), m.Host, imgs); err != nil {
-				s.storeErr(w, r, err)
-				return
-			}
 			// New images get their upstream status within minutes, not at
 			// the next sweep. The run is stored either way.
 			if _, err := s.jobs.EnqueueImageChecks(r.Context(), m.Host); err != nil {

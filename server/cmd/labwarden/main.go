@@ -190,6 +190,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	st.SetNotificationsEnabled(nt.Enabled())
 
 	sb, err := sboms.New(filepath.Join(dataDir, "sboms"))
 	if err != nil {
@@ -326,7 +327,9 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 	keep, _ := strconv.Atoi(env("LABWARDEN_EVENT_RETENTION", "50000"))
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
-	for {
+	dirty := time.NewTicker(30 * time.Second)
+	defer dirty.Stop()
+	runHourly := func() {
 		if authOff {
 			log.Warn("LABWARDEN_AUTH_DISABLED=true: the dashboard is open to anyone who can reach it")
 		}
@@ -344,10 +347,21 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		} else if n > 0 {
 			log.Info("pruned expired triage rules", "count", n)
 		}
+		if err := st.Optimize(ctx); err != nil && ctx.Err() == nil {
+			log.Error("optimize sqlite stats", "err", err)
+		}
+	}
+	runHourly()
+	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-dirty.C:
+			if err := st.RefreshDailyIfDirty(ctx); err != nil && ctx.Err() == nil {
+				log.Error("refresh daily stats", "err", err)
+			}
 		case <-t.C:
+			runHourly()
 		}
 	}
 }

@@ -242,7 +242,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if m.Rematch {
 		kind = "rematch"
 	}
-	if len(fresh) > 0 {
+	if len(fresh) > 0 && s.notifyEnabled.Load() {
 		pstmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, kev,
 			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
@@ -267,14 +267,16 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	// image_id prefix when started from a bare ID. Sibling containers
 	// sharing the scanned image_id (deduplicated to one scan by the agent)
 	// point at the same target.
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE container_images SET target_id = ?
-		WHERE host_id = ? AND (
-		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
-		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
-		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
-		targetID, hostID, targetName, targetName, hostID, targetName, targetName); err != nil {
-		return nil, fmt.Errorf("link container images: %w", err)
+	if rep.TargetType() != "filesystem" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE container_images SET target_id = ?
+			WHERE host_id = ? AND (
+			  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
+			  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
+			    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
+			targetID, hostID, targetName, targetName, hostID, targetName, targetName); err != nil {
+			return nil, fmt.Errorf("link container images: %w", err)
+		}
 	}
 	// Only the latest two scans per target keep their findings (current + diff base).
 	if _, err := tx.ExecContext(ctx, `
@@ -292,12 +294,10 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 			return nil, fmt.Errorf("record target sbom: %w", err)
 		}
 	}
-	if err := refreshDaily(ctx, tx); err != nil {
-		return nil, fmt.Errorf("daily stats: %w", err)
-	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.markDailyDirty()
 	res := &IngestResult{HostID: hostID, TargetID: targetID, ScanID: scanID, Target: targetName,
 		Findings: len(findings), New: newCount, Fixed: fixedCount, NeedsPackageIndex: needsPackageIndex, NewFindings: fresh}
 	if s.onIngest != nil {
@@ -352,6 +352,15 @@ func (s *Store) Heartbeat(ctx context.Context, m IngestMeta) (int64, error) {
 // reports (removed containers, deleted images) are retired so they stop
 // counting. A nil list retires nothing; an empty list retires every target.
 func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, targets []string) (retired int64, err error) {
+	return s.CompleteRunWithImages(ctx, m, status, targets, nil)
+}
+
+// CompleteRunWithImages atomically records the end of an agent run, retires
+// any omitted targets (when targets != nil), and replaces the host's running
+// container image inventory (when imgs != nil, after retirement so retired
+// targets are never linked). A nil imgs leaves existing images unchanged; a
+// non-nil empty slice clears them.
+func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status string, targets []string, imgs []ContainerImage) (retired int64, err error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -392,18 +401,29 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 				return 0, err
 			}
 			// Containers still running under a retired target's image lose
-			// their findings link.
-			if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
-				WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
-				hostID, hostID); err != nil {
-				return 0, err
-			}
-			if err := refreshDaily(ctx, tx); err != nil {
-				return 0, err
+			// their findings link (skipped when imgs != nil since replaceHostImagesTx
+			// immediately overwrites target_id for all running containers).
+			if imgs == nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
+					WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
+					hostID, hostID); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}
-	return retired, tx.Commit()
+	if imgs != nil {
+		if err := replaceHostImagesTx(ctx, tx, hostID, imgs); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if retired > 0 {
+		s.markDailyDirty()
+	}
+	return retired, nil
 }
 
 // refreshDaily snapshots today's active exposure for trend charts.
@@ -422,18 +442,31 @@ func refreshDaily(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// RefreshDaily is called after triage changes and on a daily tick so the
-// trend line has a point for every day even without new reports.
+// RefreshDaily is called on a periodic tick so the trend line has a point for
+// every day even without new reports.
 func (s *Store) RefreshDaily(ctx context.Context) error {
+	s.dailyMu.Lock()
+	defer s.dailyMu.Unlock()
+	return s.refreshDailyLocked(ctx)
+}
+
+func (s *Store) refreshDailyLocked(ctx context.Context) error {
+	s.dailyDirty.Store(false)
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
+		s.dailyDirty.Store(true)
 		return err
 	}
 	defer tx.Rollback()
 	if err := refreshDaily(ctx, tx); err != nil {
+		s.dailyDirty.Store(true)
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		s.dailyDirty.Store(true)
+		return err
+	}
+	return nil
 }
 
 func b2i(b bool) int {

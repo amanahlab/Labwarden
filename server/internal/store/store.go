@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sqlite "modernc.org/sqlite"
@@ -20,7 +21,31 @@ type Store struct {
 	w *sql.DB // single connection: all writes serialize here
 	r *sql.DB // read pool (WAL lets readers run during writes)
 
+	dailyDirty    atomic.Bool
+	dailyMu       sync.Mutex
+	notifyEnabled atomic.Bool
+
 	onIngest func(IngestMeta, *IngestResult)
+}
+
+// SetNotificationsEnabled controls whether IngestReport writes fresh findings
+// to notify_pending. Enabled by default; main sets it from the notifier config.
+func (s *Store) SetNotificationsEnabled(on bool) { s.notifyEnabled.Store(on) }
+
+func (s *Store) markDailyDirty() { s.dailyDirty.Store(true) }
+
+// RefreshDailyIfDirty recomputes today's stats_daily row when a mutation has
+// marked it stale, coalescing concurrent callers.
+func (s *Store) RefreshDailyIfDirty(ctx context.Context) error {
+	if !s.dailyDirty.Load() {
+		return nil
+	}
+	s.dailyMu.Lock()
+	defer s.dailyMu.Unlock()
+	if !s.dailyDirty.Load() {
+		return nil
+	}
+	return s.refreshDailyLocked(ctx)
 }
 
 func sqliteDSN(path string, readOnly bool) (string, error) {
@@ -67,6 +92,7 @@ func Open(path string) (*Store, error) {
 		w.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	_, _ = w.Exec(`PRAGMA optimize`)
 	rDSN, err := sqliteDSN(path, true)
 	if err != nil {
 		w.Close()
@@ -84,7 +110,9 @@ func Open(path string) (*Store, error) {
 		w.Close()
 		return nil, err
 	}
-	return &Store{w: w, r: r}, nil
+	st := &Store{w: w, r: r}
+	st.notifyEnabled.Store(true)
+	return st, nil
 }
 
 func (s *Store) Close() error {
@@ -95,6 +123,12 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) Ping(ctx context.Context) error { return s.r.PingContext(ctx) }
+
+// Optimize refreshes SQLite planner statistics when needed.
+func (s *Store) Optimize(ctx context.Context) error {
+	_, err := s.w.ExecContext(ctx, `PRAGMA optimize`)
+	return err
+}
 
 func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {

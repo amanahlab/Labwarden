@@ -411,4 +411,22 @@ CREATE TABLE eol_cycles (
   PRIMARY KEY (product, cycle)
 ) WITHOUT ROWID;
 `,
+	// 14: indexes for hot read/cascade/diff paths, drop redundant/unused indexes.
+	`
+CREATE INDEX targets_latest_live ON targets(latest_scan_id, host_id) WHERE retired_at IS NULL;
+CREATE INDEX scans_received ON scans(received_at);
+CREATE INDEX findings_scan_key ON findings(scan_id, vuln_id, pkg_name, pkg_type, location);
+CREATE INDEX findings_pkg_lookup ON findings(pkg_name, pkg_version, pkg_type, scan_id);
+CREATE INDEX target_packages_type ON target_packages(type);
+CREATE INDEX notify_pending_host ON notify_pending(host_id);
+CREATE INDEX notify_pending_target ON notify_pending(target_id);
+CREATE INDEX sessions_last_seen ON sessions(last_seen);
+CREATE INDEX events_host ON events(host, id DESC);
+CREATE INDEX events_level ON events(level, id DESC);
+CREATE INDEX events_source ON events(source, id DESC);
+DROP INDEX IF EXISTS events_ts;
+DROP INDEX IF EXISTS notify_pending_created;
+DROP INDEX IF EXISTS findings_scan;
+ANALYZE;
+`,
 }
