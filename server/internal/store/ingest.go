@@ -401,11 +401,14 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 				return 0, err
 			}
 			// Containers still running under a retired target's image lose
-			// their findings link.
-			if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
-				WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
-				hostID, hostID); err != nil {
-				return 0, err
+			// their findings link (skipped when imgs != nil since replaceHostImagesTx
+			// immediately overwrites target_id for all running containers).
+			if imgs == nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
+					WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
+					hostID, hostID); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}
@@ -439,18 +442,31 @@ func refreshDaily(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// RefreshDaily is called after triage changes and on a daily tick so the
-// trend line has a point for every day even without new reports.
+// RefreshDaily is called on a periodic tick so the trend line has a point for
+// every day even without new reports.
 func (s *Store) RefreshDaily(ctx context.Context) error {
+	s.dailyMu.Lock()
+	defer s.dailyMu.Unlock()
+	return s.refreshDailyLocked(ctx)
+}
+
+func (s *Store) refreshDailyLocked(ctx context.Context) error {
+	s.dailyDirty.Store(false)
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
+		s.dailyDirty.Store(true)
 		return err
 	}
 	defer tx.Rollback()
 	if err := refreshDaily(ctx, tx); err != nil {
+		s.dailyDirty.Store(true)
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		s.dailyDirty.Store(true)
+		return err
+	}
+	return nil
 }
 
 func b2i(b bool) int {

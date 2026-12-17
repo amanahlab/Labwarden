@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 type NameCount struct {
@@ -168,9 +169,11 @@ func (s *Store) Trends(ctx context.Context, days int) ([]DailyStat, error) {
 	if days < 1 || days > 365 {
 		days = 30
 	}
-	if err := s.RefreshDailyIfDirty(ctx); err != nil {
-		return nil, err
-	}
+	// Best-effort refresh: if the single writer is saturated by an ingest burst,
+	// serve the cached stats_daily rows instead of blocking or failing the UI.
+	rctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	_ = s.RefreshDailyIfDirty(rctx)
+	cancel()
 	rows, err := s.r.QueryContext(ctx, `SELECT day, critical, high, medium, low, negligible, unknown, total, fixable, hosts, kev
 		FROM stats_daily WHERE day >= date('now', ?) ORDER BY day`, "-"+itoa(days)+" days")
 	if err != nil {

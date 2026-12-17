@@ -45,12 +45,7 @@ func (s *Store) RefreshDailyIfDirty(ctx context.Context) error {
 	if !s.dailyDirty.Load() {
 		return nil
 	}
-	s.dailyDirty.Store(false)
-	if err := s.RefreshDaily(ctx); err != nil {
-		s.dailyDirty.Store(true)
-		return err
-	}
-	return nil
+	return s.refreshDailyLocked(ctx)
 }
 
 func sqliteDSN(path string, readOnly bool) (string, error) {

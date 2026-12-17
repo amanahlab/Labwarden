@@ -426,6 +426,7 @@ CREATE INDEX events_level ON events(level, id DESC);
 CREATE INDEX events_source ON events(source, id DESC);
 DROP INDEX IF EXISTS events_ts;
 DROP INDEX IF EXISTS notify_pending_created;
+DROP INDEX IF EXISTS findings_scan;
 ANALYZE;
 `,
 }

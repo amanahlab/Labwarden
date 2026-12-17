@@ -2482,6 +2482,28 @@ func TestStatsDailyDeferredAndFreshOnTrends(t *testing.T) {
 		t.Fatalf("Trends after triage = %+v (before=%d), %v", trends, before, err)
 	}
 
+	// Group change in UpdateHost affects group-scoped triage rules and must mark stats_daily dirty.
+	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "vm-silenced-seed", Kind: "vm", Group: "silenced"}); err != nil {
+		t.Fatal(err)
+	}
+	vid2 := res.NewFindings[1].VulnID
+	if err := s.SetTriageRule(ctx, vid2, TriageScope{Scope: "group", Group: "silenced"}, "ignored", "grp", ""); err != nil {
+		t.Fatal(err)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 {
+		t.Fatalf("Trends before group move = %+v, %v", trends, err)
+	}
+	beforeMove := trends[0].Total
+	grp := "silenced"
+	if err := s.UpdateHost(ctx, res.HostID, &grp, nil); err != nil {
+		t.Fatal(err)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Total >= beforeMove {
+		t.Fatalf("Trends after UpdateHost grp change = %+v (before=%d), %v", trends, beforeMove, err)
+	}
+
 	// DeleteHost also refreshes via Trends.
 	if err := s.DeleteHost(ctx, res.HostID); err != nil {
 		t.Fatal(err)
@@ -2489,6 +2511,57 @@ func TestStatsDailyDeferredAndFreshOnTrends(t *testing.T) {
 	trends, err = s.Trends(ctx, 30)
 	if err != nil || len(trends) != 1 || trends[0].Hosts != 0 || trends[0].Total != 0 {
 		t.Fatalf("Trends after DeleteHost = %+v, %v", trends, err)
+	}
+}
+
+func TestTrendsServesCachedRowsWhenWriterBusy(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-busy-trends", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	// Populate an initial cached row and confirm RefreshDaily clears dailyDirty.
+	if err := s.RefreshDaily(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.dailyDirty.Load() {
+		t.Fatalf("expected RefreshDaily to clear dailyDirty")
+	}
+	s.markDailyDirty()
+
+	// Hold s.w exclusively while calling Trends with a bounded caller context.
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		tx, err := s.w.BeginTx(ctx, nil)
+		if err != nil {
+			done <- err
+			return
+		}
+		close(locked)
+		<-release
+		done <- tx.Rollback()
+	}()
+	<-locked
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("release writer lock: %v", err)
+		}
+	}()
+
+	callCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	defer cancel()
+	trends, err := s.Trends(callCtx, 30)
+	if err != nil {
+		t.Fatalf("Trends under busy writer failed: %v (want graceful fallback to cached stats_daily)", err)
+	}
+	if len(trends) != 1 || trends[0].Hosts != 1 {
+		t.Fatalf("Trends under busy writer = %+v, want 1 cached row", trends)
+	}
+	if !s.dailyDirty.Load() {
+		t.Fatalf("dailyDirty should stay true when writer-busy refresh was skipped")
 	}
 }
 
@@ -2572,7 +2645,7 @@ func TestMigrateV13ToCurrent(t *testing.T) {
 			t.Errorf("expected index %s to exist (count=%d, err=%v)", idx, exists, err)
 		}
 	}
-	for _, dropped := range []string{"events_ts", "notify_pending_created"} {
+	for _, dropped := range []string{"events_ts", "notify_pending_created", "findings_scan"} {
 		var exists int
 		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, dropped).Scan(&exists); err != nil || exists != 0 {
 			t.Errorf("expected redundant/unused index %s to be dropped (count=%d, err=%v)", dropped, exists, err)
@@ -2644,6 +2717,48 @@ func TestQueryPlansUseMigration14Indexes(t *testing.T) {
 			query:     `SELECT id, message FROM events WHERE host = ? ORDER BY id DESC LIMIT 50`,
 			args:      []any{"vm-plan"},
 			wantIndex: "events_host",
+		},
+		{
+			name:      "events by level ordered by id desc",
+			query:     `SELECT id, message FROM events WHERE level = ? ORDER BY id DESC LIMIT 50`,
+			args:      []any{"info"},
+			wantIndex: "events_level",
+		},
+		{
+			name:      "events by source ordered by id desc",
+			query:     `SELECT id, message FROM events WHERE source = ? ORDER BY id DESC LIMIT 50`,
+			args:      []any{"ingest"},
+			wantIndex: "events_source",
+		},
+		{
+			name:      "scan diff findings key probe",
+			query:     `SELECT 1 FROM findings p WHERE p.scan_id=? AND p.vuln_id=? AND p.pkg_name=? AND p.pkg_type=? AND p.location=?`,
+			args:      []any{res.ScanID, "CVE-1", "openssl", "deb", "/usr/lib"},
+			wantIndex: "findings_scan_key",
+		},
+		{
+			name:      "findings package lookup",
+			query:     `SELECT scan_id FROM findings WHERE pkg_name=? AND pkg_version=? AND pkg_type=?`,
+			args:      []any{"openssl", "3.0", "deb"},
+			wantIndex: "findings_pkg_lookup",
+		},
+		{
+			name:      "notify_pending host cascade",
+			query:     `DELETE FROM notify_pending WHERE host_id = ?`,
+			args:      []any{res.HostID},
+			wantIndex: "notify_pending_host",
+		},
+		{
+			name:      "notify_pending target cascade",
+			query:     `DELETE FROM notify_pending WHERE target_id = ?`,
+			args:      []any{res.TargetID},
+			wantIndex: "notify_pending_target",
+		},
+		{
+			name:      "sessions prune by last_seen",
+			query:     `DELETE FROM sessions WHERE last_seen <= ?`,
+			args:      []any{"2026-01-01T00:00:00Z"},
+			wantIndex: "sessions_last_seen",
 		},
 	}
 	for _, tc := range cases {
