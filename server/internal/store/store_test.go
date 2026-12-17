@@ -2872,13 +2872,20 @@ func TestDueCentralTargetsSingleQuery(t *testing.T) {
 	if err := s.SetCentralTargetEnabled(ctx, disabled.ID, false); err != nil {
 		t.Fatal(err)
 	}
+	corrupt, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "e/corrupt:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE central_targets SET last_run='not-a-timestamp' WHERE id=?`, corrupt.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	due, err := s.DueCentralTargets(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(due) != 2 || due[0].ID != neverRun.ID || due[1].ID != elapsed.ID {
-		t.Fatalf("DueCentralTargets = %+v, want [%d, %d]", due, neverRun.ID, elapsed.ID)
+	if len(due) != 3 || due[0].ID != neverRun.ID || due[1].ID != elapsed.ID || due[2].ID != corrupt.ID {
+		t.Fatalf("DueCentralTargets = %+v, want [%d, %d, %d]", due, neverRun.ID, elapsed.ID, corrupt.ID)
 	}
 }
 
@@ -2923,6 +2930,30 @@ func TestListPackagesPaginateFirstParity(t *testing.T) {
 		if gotVulns[it.Name] != it.Vulns {
 			t.Fatalf("vuln count mismatch for %s: paginate-first=%d, vulns-sort=%d", it.Name, gotVulns[it.Name], it.Vulns)
 		}
+	}
+	// Verify all non-vulns sort keys (hosts, version, type) and Q exact-match ranking work on the paginate-first path.
+	for _, sort := range []string{"hosts", "version", "type"} {
+		for _, ord := range []string{"asc", "desc"} {
+			got, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 10, Sort: sort, Order: ord})
+			if err != nil || got.Total != 3 || len(got.Items) != 3 {
+				t.Fatalf("ListPackages(sort=%s, order=%s) = %+v, %v", sort, ord, got, err)
+			}
+		}
+	}
+	// Q ranking: exact name match ranks before substring match.
+	res2, err := s.IngestReport(ctx, IngestMeta{Host: "vm-pkg-opt-2", Kind: "vm", SBOMSHA: "sha-opt-2", SBOMSize: 10}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceTargetPackages(ctx, res2.TargetID, "sha-opt-2", []PackageEntry{
+		{Name: "foo-lib", Version: "1.0", Type: "deb"},
+		{Name: "foo", Version: "2.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ranked, err := s.ListPackages(ctx, PackageFilter{Q: "foo"}, Page{Page: 1, Size: 10})
+	if err != nil || len(ranked.Items) != 2 || ranked.Items[0].Name != "foo" {
+		t.Fatalf("ListPackages(Q=foo) ranked = %+v, %v", ranked, err)
 	}
 }
 

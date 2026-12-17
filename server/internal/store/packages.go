@@ -237,6 +237,7 @@ func (s *Store) ListPackages(ctx context.Context, f PackageFilter, p Page) (*Pac
 	if !f.Vulnerable && p.Sort != "vulns" {
 		// Paginate first so vulnerability counts are computed only for the rows
 		// on the requested page rather than the entire package inventory.
+		// orderBy appears twice (page CTE + outer SELECT), so duplicate Q sort args.
 		if hasQSort {
 			queryArgs = append(queryArgs, f.Q, f.Q)
 		}

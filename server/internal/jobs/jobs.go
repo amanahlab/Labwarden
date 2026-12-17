@@ -48,6 +48,10 @@ const (
 	// responsive for scan jobs while cutting idle polling load on queue.db.
 	pollInterval = 500 * time.Millisecond
 
+	// Bound each InsertMany transaction on queue.db so large fan-outs do not
+	// hold the single writer for long or exceed SQLite parameter limits.
+	insertBatchSize = 500
+
 	// At startup the DB is only checked when it is older than this, so a
 	// restart does not download in the middle of the day.
 	dbStartupMaxAge = 36 * time.Hour
@@ -319,13 +323,27 @@ func (q *Queue) insertRematches(ctx context.Context, ids []int64) (int, error) {
 		seen[id] = struct{}{}
 		params = append(params, river.InsertManyParams{Args: RematchArgs{TargetID: id}})
 	}
+	return q.insertManyChunked(ctx, params)
+}
+
+func (q *Queue) insertManyChunked(ctx context.Context, params []river.InsertManyParams) (int, error) {
 	if len(params) == 0 {
 		return 0, nil
 	}
-	if _, err := q.client.InsertMany(ctx, params); err != nil {
-		return 0, err
+	inserted := 0
+	for start := 0; start < len(params); start += insertBatchSize {
+		end := min(start+insertBatchSize, len(params))
+		res, err := q.client.InsertMany(ctx, params[start:end])
+		if err != nil {
+			return inserted, err
+		}
+		for _, r := range res {
+			if !r.UniqueSkippedAsDuplicate {
+				inserted++
+			}
+		}
 	}
-	return len(params), nil
+	return inserted, nil
 }
 
 // EnqueueRematchAll queues a re-match of every stored SBOM; false if one is

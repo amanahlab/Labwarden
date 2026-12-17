@@ -180,11 +180,5 @@ func (q *Queue) insertImageChecks(ctx context.Context, repos []string) (int, err
 		seen[repo] = struct{}{}
 		params = append(params, river.InsertManyParams{Args: ImageCheckArgs{Repository: repo}})
 	}
-	if len(params) == 0 {
-		return 0, nil
-	}
-	if _, err := q.client.InsertMany(ctx, params); err != nil {
-		return 0, err
-	}
-	return len(params), nil
+	return q.insertManyChunked(ctx, params)
 }

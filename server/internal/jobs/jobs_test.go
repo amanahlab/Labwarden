@@ -882,14 +882,34 @@ func TestInsertManyUniqueWithPendingStates(t *testing.T) {
 	}
 
 	// 3. Same check for ImageCheckArgs fan-out helper with in-batch and cross-batch duplicates.
+	// Overlapping batch returns only the newly inserted count (1), not skipped duplicates.
 	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/nginx", "docker.io/library/alpine"}); err != nil || n != 2 {
 		t.Fatalf("insertImageChecks(first) = (%d, %v), want (2, nil)", n, err)
 	}
-	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/redis"}); err != nil || n != 2 {
-		t.Fatalf("insertImageChecks(overlap) = (%d, %v), want (2, nil)", n, err)
+	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/redis"}); err != nil || n != 1 {
+		t.Fatalf("insertImageChecks(overlap) = (%d, %v), want (1, nil)", n, err)
 	}
 	var imgJobs int
 	if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE kind = 'image_check'`).Scan(&imgJobs); err != nil || imgJobs != 3 {
 		t.Fatalf("image_check rows = %d (err %v), want 3 (nginx, alpine, redis)", imgJobs, err)
+	}
+
+	// 4. Multi-chunk batch (> insertBatchSize) inserts cleanly and accurately counts new vs skipped.
+	big := make([]int64, 650)
+	for i := range big {
+		big[i] = int64(1000 + i)
+	}
+	if n, err := q.insertRematches(ctx, big); err != nil || n != 650 {
+		t.Fatalf("insertRematches(650) = (%d, %v), want (650, nil)", n, err)
+	}
+	overlap := make([]int64, 60)
+	for i := range 50 {
+		overlap[i] = int64(1000 + i) // already pending
+	}
+	for i := range 10 {
+		overlap[50+i] = int64(2000 + i) // new
+	}
+	if n, err := q.insertRematches(ctx, overlap); err != nil || n != 10 {
+		t.Fatalf("insertRematches(overlap 50+10) = (%d, %v), want (10, nil)", n, err)
 	}
 }

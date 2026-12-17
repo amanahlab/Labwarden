@@ -80,6 +80,9 @@ func (s *Server) exportVulns(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("export", "err", err)
 	}
 	cw.Flush()
+	if err := cw.Error(); err != nil {
+		s.log.Error("export flush", "err", err)
+	}
 }
 
 // csvRow neutralizes spreadsheet formulas: host and package names come from

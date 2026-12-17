@@ -198,7 +198,7 @@ func (s *Store) DueCentralTargets(ctx context.Context) ([]CentralTarget, error) 
 	rows, err := s.r.QueryContext(ctx, `SELECT id, ref, host_name, grp, interval_min, enabled, COALESCE(last_run,''), last_status, created_at
 		FROM central_targets
 		WHERE enabled = 1
-		  AND (last_run IS NULL OR last_run = '' OR (julianday('now') - julianday(last_run)) * 1440 >= interval_min)
+		  AND (last_run IS NULL OR last_run = '' OR julianday(last_run) IS NULL OR (julianday('now') - julianday(last_run)) * 1440 >= interval_min)
 		ORDER BY ref`)
 	if err != nil {
 		return nil, err
