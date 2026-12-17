@@ -839,3 +839,77 @@ func TestQueueOpenRelativePath(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 }
+
+func TestInsertManyUniqueWithPendingStates(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(t.TempDir(), "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	q, err := Open(ctx, Config{Path: filepath.Join(t.TempDir(), "queue.db"), ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = q.Stop(stopCtx)
+	})
+
+	// 1. In-batch duplicates are deduplicated before InsertMany.
+	if n, err := q.insertRematches(ctx, []int64{10, 20, 10}); err != nil || n != 2 {
+		t.Fatalf("insertRematches(first) = (%d, %v), want (2, nil)", n, err)
+	}
+
+	// 2. Overlapping batch with already-pending jobs + a brand-new job must skip
+	// existing pending duplicates via ByState: pendingStates without aborting the batch.
+	res, err := q.client.InsertMany(ctx, []river.InsertManyParams{
+		{Args: RematchArgs{TargetID: 10}}, // already pending
+		{Args: RematchArgs{TargetID: 30}}, // new
+	})
+	if err != nil {
+		t.Fatalf("InsertMany overlapping pendingStates batch: %v", err)
+	}
+	if len(res) != 2 || !res[0].UniqueSkippedAsDuplicate || res[1].UniqueSkippedAsDuplicate {
+		t.Fatalf("InsertMany results = [%+v, %+v], want [skipped=true, skipped=false]", res[0], res[1])
+	}
+
+	// 3. Same check for ImageCheckArgs fan-out helper with in-batch and cross-batch duplicates.
+	// Overlapping batch returns only the newly inserted count (1), not skipped duplicates.
+	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/nginx", "docker.io/library/alpine"}); err != nil || n != 2 {
+		t.Fatalf("insertImageChecks(first) = (%d, %v), want (2, nil)", n, err)
+	}
+	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/redis"}); err != nil || n != 1 {
+		t.Fatalf("insertImageChecks(overlap) = (%d, %v), want (1, nil)", n, err)
+	}
+	var imgJobs int
+	if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE kind = 'image_check'`).Scan(&imgJobs); err != nil || imgJobs != 3 {
+		t.Fatalf("image_check rows = %d (err %v), want 3 (nginx, alpine, redis)", imgJobs, err)
+	}
+
+	// 4. Multi-chunk batch (> insertBatchSize) inserts cleanly and accurately counts new vs skipped.
+	big := make([]int64, 650)
+	for i := range big {
+		big[i] = int64(1000 + i)
+	}
+	if n, err := q.insertRematches(ctx, big); err != nil || n != 650 {
+		t.Fatalf("insertRematches(650) = (%d, %v), want (650, nil)", n, err)
+	}
+	overlap := make([]int64, 60)
+	for i := range 50 {
+		overlap[i] = int64(1000 + i) // already pending
+	}
+	for i := range 10 {
+		overlap[50+i] = int64(2000 + i) // new
+	}
+	if n, err := q.insertRematches(ctx, overlap); err != nil || n != 10 {
+		t.Fatalf("insertRematches(overlap 50+10) = (%d, %v), want (10, nil)", n, err)
+	}
+}

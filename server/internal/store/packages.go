@@ -203,7 +203,7 @@ func (s *Store) ListPackages(ctx context.Context, f PackageFilter, p Page) (*Pac
 	}
 	p.norm()
 	out := &PackageList{Items: []PackageInventoryRow{}, Page: p.Page, Size: p.Size}
-	tx, err := s.r.BeginTx(ctx, nil)
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -227,19 +227,57 @@ func (s *Store) ListPackages(ctx context.Context, f PackageFilter, p Page) (*Pac
 	}
 	orderBy := p.orderBy(packageSorts, "name", "i.name,i.version,i.type")
 	queryArgs := append([]any{}, args...)
-	if f.Q != "" && (p.Sort == "" || p.Sort == "name") {
+	hasQSort := f.Q != "" && (p.Sort == "" || p.Sort == "name")
+	if hasQSort {
 		orderBy = ` ORDER BY CASE WHEN LOWER(i.name)=LOWER(?) THEN 0 WHEN LOWER(i.version)=LOWER(?) THEN 1 ELSE 2 END, ` +
 			strings.TrimPrefix(orderBy, " ORDER BY ")
 		queryArgs = append(queryArgs, f.Q, f.Q)
 	}
-	q := inventory + packageCountsSQL + `
-		SELECT i.name, i.version, i.type, MAX(i.purl), COUNT(DISTINCT i.host_id) hosts,
-		       json_group_array(json_object('id',i.target_id,'name',i.target_name,'host_id',i.host_id,
-		         'host_name',i.host_name,'group',i.grp,'location',i.location) ORDER BY i.host_name,i.target_name,i.location),
-		       COALESCE(c.vulns,0) vulns, COALESCE(c.kev,0), COALESCE(c.critical,0), COALESCE(c.high,0),
-		       COALESCE(c.medium,0), COALESCE(c.low,0), COALESCE(c.negligible,0), COALESCE(c.unknown,0), COALESCE(c.fixable,0)
-		FROM inventory i` + join + ` GROUP BY i.name,i.version,i.type` +
-		orderBy + p.limit()
+	var q string
+	if !f.Vulnerable && p.Sort != "vulns" {
+		// Paginate first so vulnerability counts are computed only for the rows
+		// on the requested page rather than the entire package inventory.
+		// orderBy appears twice (page CTE + outer SELECT), so duplicate Q sort args.
+		if hasQSort {
+			queryArgs = append(queryArgs, f.Q, f.Q)
+		}
+		q = inventory + `,
+			page AS (
+				SELECT i.name, i.version, i.type, MAX(i.purl) purl, COUNT(DISTINCT i.host_id) hosts,
+				       json_group_array(json_object('id',i.target_id,'name',i.target_name,'host_id',i.host_id,
+				         'host_name',i.host_name,'group',i.grp,'location',i.location) ORDER BY i.host_name,i.target_name,i.location) targets
+				FROM inventory i GROUP BY i.name, i.version, i.type` + orderBy + p.limit() + `
+			), active AS (
+				SELECT cf.pkg_name name, cf.pkg_version version, cf.pkg_type type, cf.vuln_id,
+				       MAX(cf.sev_rank) sev, MAX(cf.kev) kev, MAX(cf.fix_state='fixed') fixable
+				FROM current_findings cf
+				WHERE cf.status IN ('open','acknowledged') AND EXISTS (
+					SELECT 1 FROM page p WHERE p.name=cf.pkg_name AND p.version=cf.pkg_version AND p.type=cf.pkg_type
+				) AND EXISTS (
+					SELECT 1 FROM inventory i WHERE i.target_id=cf.target_id
+					AND i.name=cf.pkg_name AND i.version=cf.pkg_version AND i.type=cf.pkg_type
+				)
+				GROUP BY cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.vuln_id
+			), counts AS (
+				SELECT name, version, type, COUNT(*) vulns, SUM(kev) kev, SUM(fixable) fixable,
+				       SUM(sev=5) critical, SUM(sev=4) high, SUM(sev=3) medium,
+				       SUM(sev=2) low, SUM(sev=1) negligible, SUM(sev=0) unknown
+				FROM active GROUP BY name, version, type
+			)
+			SELECT i.name, i.version, i.type, i.purl, i.hosts, i.targets,
+			       COALESCE(c.vulns,0) vulns, COALESCE(c.kev,0), COALESCE(c.critical,0), COALESCE(c.high,0),
+			       COALESCE(c.medium,0), COALESCE(c.low,0), COALESCE(c.negligible,0), COALESCE(c.unknown,0), COALESCE(c.fixable,0)
+			FROM page i LEFT JOIN counts c USING(name,version,type)` + orderBy
+	} else {
+		q = inventory + packageCountsSQL + `
+			SELECT i.name, i.version, i.type, MAX(i.purl), COUNT(DISTINCT i.host_id) hosts,
+			       json_group_array(json_object('id',i.target_id,'name',i.target_name,'host_id',i.host_id,
+			         'host_name',i.host_name,'group',i.grp,'location',i.location) ORDER BY i.host_name,i.target_name,i.location),
+			       COALESCE(c.vulns,0) vulns, COALESCE(c.kev,0), COALESCE(c.critical,0), COALESCE(c.high,0),
+			       COALESCE(c.medium,0), COALESCE(c.low,0), COALESCE(c.negligible,0), COALESCE(c.unknown,0), COALESCE(c.fixable,0)
+			FROM inventory i` + join + ` GROUP BY i.name,i.version,i.type` +
+			orderBy + p.limit()
+	}
 	rows, err := tx.QueryContext(ctx, q, queryArgs...)
 	if err != nil {
 		return nil, err

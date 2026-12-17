@@ -2565,6 +2565,39 @@ func TestTrendsServesCachedRowsWhenWriterBusy(t *testing.T) {
 	}
 }
 
+func TestTrendsReturnsImmediatelyWhenDailyMuHeld(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-trylock", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshDaily(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.markDailyDirty()
+
+	// Simulate an in-progress housekeeping refresh holding dailyMu.
+	s.dailyMu.Lock()
+	done := make(chan struct{})
+	var trends []DailyStat
+	var err error
+	go func() {
+		trends, err = s.Trends(ctx, 30)
+		close(done)
+	}()
+	select {
+	case <-done:
+		s.dailyMu.Unlock()
+	case <-time.After(150 * time.Millisecond):
+		s.dailyMu.Unlock()
+		<-done
+		t.Fatalf("Trends blocked while dailyMu was held by another refresh (want immediate fallback via TryLock)")
+	}
+	if err != nil || len(trends) != 1 {
+		t.Fatalf("Trends = (%+v, %v), want 1 cached row", trends, err)
+	}
+}
+
 func TestMigrateV13ToCurrent(t *testing.T) {
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "v13.db")
@@ -2806,5 +2839,180 @@ func TestTriageAtomicAgainstConcurrentDeleteHost(t *testing.T) {
 	}
 	if orphans != 0 {
 		t.Fatalf("orphaned host triage_rules after concurrent SetTriage/BulkSetTriage + DeleteHost = %d, want 0", orphans)
+	}
+}
+
+func TestDueCentralTargetsSingleQuery(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+
+	neverRun, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "a/never:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "b/recent:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkCentralRun(ctx, recent.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	elapsed, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "c/elapsed:1", HostName: "central", IntervalMin: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTS := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE central_targets SET last_run=? WHERE id=?`, oldTS, elapsed.ID); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "d/disabled:1", HostName: "central", IntervalMin: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCentralTargetEnabled(ctx, disabled.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	corrupt, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "e/corrupt:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE central_targets SET last_run='not-a-timestamp' WHERE id=?`, corrupt.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	due, err := s.DueCentralTargets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 3 || due[0].ID != neverRun.ID || due[1].ID != elapsed.ID || due[2].ID != corrupt.ID {
+		t.Fatalf("DueCentralTargets = %+v, want [%d, %d, %d]", due, neverRun.ID, elapsed.ID, corrupt.ID)
+	}
+}
+
+func TestListPackagesPaginateFirstParity(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-pkg-opt", Kind: "vm", SBOMSHA: "sha-opt", SBOMSize: 10}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vulnPkg := res.NewFindings[0]
+	if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, "sha-opt", []PackageEntry{
+		{Name: "aaa-clean", Version: "1.0", Type: "deb"},
+		{Name: vulnPkg.PkgName, Version: vulnPkg.PkgVersion, Type: "python"},
+		{Name: "zzz-clean", Version: "2.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Exact Q match should rank first on paginate-first path.
+	qRes, err := s.ListPackages(ctx, PackageFilter{Q: "zzz-clean"}, Page{Page: 1, Size: 10, Sort: "name", Order: "asc"})
+	if err != nil || qRes.Total != 1 || len(qRes.Items) != 1 || qRes.Items[0].Name != "zzz-clean" {
+		t.Fatalf("ListPackages(Q=zzz-clean) = %+v, %v", qRes, err)
+	}
+	// Paginated default path vs vulns-sort path should agree on Total and per-package vuln counts.
+	p1, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 2, Sort: "name", Order: "asc"})
+	if err != nil || p1.Total != 3 || len(p1.Items) != 2 {
+		t.Fatalf("ListPackages page 1 = %+v, %v", p1, err)
+	}
+	p2, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 2, Size: 2, Sort: "name", Order: "asc"})
+	if err != nil || p2.Total != 3 || len(p2.Items) != 1 {
+		t.Fatalf("ListPackages page 2 = %+v, %v", p2, err)
+	}
+	byVulns, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 10, Sort: "vulns", Order: "desc"})
+	if err != nil || byVulns.Total != 3 || len(byVulns.Items) != 3 {
+		t.Fatalf("ListPackages(sort=vulns) = %+v, %v", byVulns, err)
+	}
+	gotVulns := map[string]int{}
+	for _, it := range append(p1.Items, p2.Items...) {
+		gotVulns[it.Name] = it.Vulns
+	}
+	for _, it := range byVulns.Items {
+		if gotVulns[it.Name] != it.Vulns {
+			t.Fatalf("vuln count mismatch for %s: paginate-first=%d, vulns-sort=%d", it.Name, gotVulns[it.Name], it.Vulns)
+		}
+	}
+	// Verify all non-vulns sort keys (hosts, version, type) and Q exact-match ranking work on the paginate-first path.
+	for _, sort := range []string{"hosts", "version", "type"} {
+		for _, ord := range []string{"asc", "desc"} {
+			got, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 10, Sort: sort, Order: ord})
+			if err != nil || got.Total != 3 || len(got.Items) != 3 {
+				t.Fatalf("ListPackages(sort=%s, order=%s) = %+v, %v", sort, ord, got, err)
+			}
+		}
+	}
+	// Q ranking: exact name match ranks before substring match.
+	res2, err := s.IngestReport(ctx, IngestMeta{Host: "vm-pkg-opt-2", Kind: "vm", SBOMSHA: "sha-opt-2", SBOMSize: 10}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceTargetPackages(ctx, res2.TargetID, "sha-opt-2", []PackageEntry{
+		{Name: "foo-lib", Version: "1.0", Type: "deb"},
+		{Name: "foo", Version: "2.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ranked, err := s.ListPackages(ctx, PackageFilter{Q: "foo"}, Page{Page: 1, Size: 10})
+	if err != nil || len(ranked.Items) != 2 || ranked.Items[0].Name != "foo" {
+		t.Fatalf("ListPackages(Q=foo) ranked = %+v, %v", ranked, err)
+	}
+}
+
+func TestStreamFindingsSnapshotAndCancellation(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-stream-1", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.ListFindings(ctx, FindingFilter{}, Page{Page: 1, Size: 500, Sort: "severity", Order: "desc"})
+	if err != nil || want.Total < 2 {
+		t.Fatalf("ListFindings = %+v, %v", want, err)
+	}
+
+	// Single-snapshot isolation: ingesting a second host mid-stream must not
+	// leak into the already-open ReadOnly transaction.
+	var streamed []FindingRow
+	ingestedMidStream := false
+	err = s.StreamFindings(ctx, FindingFilter{}, Page{Sort: "severity", Order: "desc"}, func(r FindingRow) error {
+		streamed = append(streamed, r)
+		if !ingestedMidStream {
+			ingestedMidStream = true
+			if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-stream-2", Kind: "vm"}, rep); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamFindings: %v", err)
+	}
+	if len(streamed) != want.Total {
+		t.Fatalf("streamed %d rows across concurrent ingest, want %d (initial snapshot)", len(streamed), want.Total)
+	}
+	for i := range streamed {
+		if streamed[i].ID != want.Items[i].ID {
+			t.Fatalf("row %d ID = %d, want %d", i, streamed[i].ID, want.Items[i].ID)
+		}
+	}
+
+	// Early stop from callback error stops iteration immediately.
+	stopErr := errors.New("stop early")
+	seen := 0
+	if err := s.StreamFindings(ctx, FindingFilter{}, Page{}, func(r FindingRow) error {
+		seen++
+		return stopErr
+	}); !errors.Is(err, stopErr) || seen != 1 {
+		t.Fatalf("early stop = (%v, seen=%d), want (stopErr, 1)", err, seen)
+	}
+
+	// Context cancellation stops iteration cleanly.
+	cctx, cancel := context.WithCancel(ctx)
+	seen = 0
+	if err := s.StreamFindings(cctx, FindingFilter{}, Page{}, func(r FindingRow) error {
+		seen++
+		cancel()
+		return nil
+	}); !errors.Is(err, context.Canceled) || seen != 1 {
+		t.Fatalf("canceled stream = (%v, seen=%d), want (context.Canceled, 1)", err, seen)
 	}
 }

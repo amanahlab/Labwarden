@@ -55,8 +55,14 @@ type Summary struct {
 const activeCF = `current_findings WHERE status IN ('open','acknowledged')`
 
 func (s *Store) Summary(ctx context.Context) (*Summary, error) {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	var out Summary
-	q := func(query string, dest ...any) error { return s.r.QueryRowContext(ctx, query).Scan(dest...) }
+	q := func(query string, dest ...any) error { return tx.QueryRowContext(ctx, query).Scan(dest...) }
 
 	f := &out.Findings
 	if err := q(`SELECT COALESCE(SUM(severity='Critical'),0), COALESCE(SUM(severity='High'),0), COALESCE(SUM(severity='Medium'),0),
@@ -86,7 +92,7 @@ func (s *Store) Summary(ctx context.Context) (*Summary, error) {
 	}
 	out.LastScan = last.String
 
-	lifecycle, err := s.EOLOverview(ctx)
+	lifecycle, err := eolOverviewQ(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -94,23 +100,23 @@ func (s *Store) Summary(ctx context.Context) (*Summary, error) {
 	out.EOLApproachingHosts = len(lifecycle.Hosts) - out.EOLHosts
 	out.EOLApproachingTargets = len(lifecycle.Targets) - out.EOLTargets
 
-	if out.ByFixState, err = s.nameCounts(ctx, `SELECT fix_state, COUNT(*) FROM `+activeCF+` GROUP BY fix_state ORDER BY 2 DESC`); err != nil {
+	if out.ByFixState, err = nameCountsQ(ctx, tx, `SELECT fix_state, COUNT(*) FROM `+activeCF+` GROUP BY fix_state ORDER BY 2 DESC`); err != nil {
 		return nil, err
 	}
-	if out.ByPkgType, err = s.nameCounts(ctx, `SELECT pkg_type, COUNT(*) FROM `+activeCF+` GROUP BY pkg_type ORDER BY 2 DESC LIMIT 10`); err != nil {
+	if out.ByPkgType, err = nameCountsQ(ctx, tx, `SELECT pkg_type, COUNT(*) FROM `+activeCF+` GROUP BY pkg_type ORDER BY 2 DESC LIMIT 10`); err != nil {
 		return nil, err
 	}
-	if out.ByGroup, err = s.nameCounts(ctx, `SELECT grp, COUNT(*) FROM `+activeCF+` GROUP BY grp ORDER BY 2 DESC LIMIT 10`); err != nil {
+	if out.ByGroup, err = nameCountsQ(ctx, tx, `SELECT grp, COUNT(*) FROM `+activeCF+` GROUP BY grp ORDER BY 2 DESC LIMIT 10`); err != nil {
 		return nil, err
 	}
-	if out.ByStatus, err = s.nameCounts(ctx, `SELECT status, COUNT(*) FROM current_findings GROUP BY status ORDER BY 2 DESC`); err != nil {
+	if out.ByStatus, err = nameCountsQ(ctx, tx, `SELECT status, COUNT(*) FROM current_findings GROUP BY status ORDER BY 2 DESC`); err != nil {
 		return nil, err
 	}
-	if out.TopPackages, err = s.nameCounts(ctx, `SELECT pkg_name, COUNT(DISTINCT vuln_id) FROM `+activeCF+` GROUP BY pkg_name ORDER BY 2 DESC LIMIT 10`); err != nil {
+	if out.TopPackages, err = nameCountsQ(ctx, tx, `SELECT pkg_name, COUNT(DISTINCT vuln_id) FROM `+activeCF+` GROUP BY pkg_name ORDER BY 2 DESC LIMIT 10`); err != nil {
 		return nil, err
 	}
 
-	rows, err := s.r.QueryContext(ctx, `SELECT v.id, v.severity, v.risk, v.epss, v.kev, COUNT(DISTINCT cf.host_id), GROUP_CONCAT(DISTINCT cf.pkg_name)
+	rows, err := tx.QueryContext(ctx, `SELECT v.id, v.severity, v.risk, v.epss, v.kev, COUNT(DISTINCT cf.host_id), GROUP_CONCAT(DISTINCT cf.pkg_name)
 		FROM current_findings cf JOIN vulns v ON v.id=cf.vuln_id WHERE cf.status IN ('open','acknowledged')
 		GROUP BY v.id ORDER BY v.risk DESC, MAX(cf.sev_rank) DESC LIMIT 10`)
 	if err != nil {
@@ -125,9 +131,13 @@ func (s *Store) Summary(ctx context.Context) (*Summary, error) {
 		}
 		out.TopVulns = append(out.TopVulns, t)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 
-	hosts, err := s.listHosts(ctx, HostFilter{}, Page{Page: 1, Size: 8, Sort: "score", Order: "desc"}, false)
+	hosts, err := listHostsQ(ctx, tx, HostFilter{}, Page{Page: 1, Size: 8, Sort: "score", Order: "desc"}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -141,8 +151,8 @@ func (s *Store) Summary(ctx context.Context) (*Summary, error) {
 	return &out, nil
 }
 
-func (s *Store) nameCounts(ctx context.Context, query string) ([]NameCount, error) {
-	rows, err := s.r.QueryContext(ctx, query)
+func nameCountsQ(ctx context.Context, q sqler, query string) ([]NameCount, error) {
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -169,10 +179,10 @@ func (s *Store) Trends(ctx context.Context, days int) ([]DailyStat, error) {
 	if days < 1 || days > 365 {
 		days = 30
 	}
-	// Best-effort refresh: if the single writer is saturated by an ingest burst,
-	// serve the cached stats_daily rows instead of blocking or failing the UI.
+	// Best-effort non-blocking refresh: if housekeeping already holds dailyMu or
+	// the single writer is saturated, serve cached stats_daily rows immediately.
 	rctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-	_ = s.RefreshDailyIfDirty(rctx)
+	s.tryRefreshDailyIfDirty(rctx)
 	cancel()
 	rows, err := s.r.QueryContext(ctx, `SELECT day, critical, high, medium, low, negligible, unknown, total, fixable, hosts, kev
 		FROM stats_daily WHERE day >= date('now', ?) ORDER BY day`, "-"+itoa(days)+" days")

@@ -96,7 +96,7 @@ func (s *Store) MetricsSnapshot(ctx context.Context) (*MetricsSnapshot, error) {
 		out.Images[st] = 0
 	}
 	irows, err := tx.QueryContext(ctx, `SELECT status, COUNT(*) FROM (SELECT `+imageStatusSQL+` AS status
-		FROM (`+strings.Replace(imageGroupSQL, "%s", "", 1)+`) g
+		FROM (`+strings.Replace(imageGroupBareSQL, "%s", "", 1)+`) g
 		LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag) GROUP BY status`)
 	if err != nil {
 		return nil, err

@@ -292,6 +292,32 @@ func TestExportNeutralizesFormulas(t *testing.T) {
 	}
 }
 
+func TestExportStreamsAllMatchingRows(t *testing.T) {
+	ts, st := newTestServer(t)
+	ingestFixture(t, st, "exp-1", "/app")
+	ingestFixture(t, st, "exp-2", "/app")
+	want, err := st.ListFindings(t.Context(), store.FindingFilter{}, store.Page{Page: 1, Size: 500})
+	if err != nil || want.Total < 2 {
+		t.Fatalf("ListFindings = %+v, %v", want, err)
+	}
+	c := login(t, ts, testPassword)
+	resp, err := c.Get(ts.URL + "/api/v1/vulnerabilities/export.csv?sort=severity&order=desc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	rows, err := csv.NewReader(resp.Body).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows)-1 != want.Total {
+		t.Fatalf("exported %d rows, want %d", len(rows)-1, want.Total)
+	}
+}
+
 func TestCSVRow(t *testing.T) {
 	got := csvRow("=1+1", "+x", "-y", "@z", "plain", "")
 	want := []string{"'=1+1", "'+x", "'-y", "'@z", "plain", ""}

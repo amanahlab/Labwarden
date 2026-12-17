@@ -199,6 +199,13 @@ const driftSinceSQL = `(SELECT MIN(d.first_seen) FROM image_upstream_digests d
 // pulled (or pinned) from a repository under a tag.
 const checkableImageSQL = `ci.repository <> '' AND ci.tag <> '' AND (ci.repo_digest <> '' OR ci.pinned_digest <> '')`
 
+// imageGroupBareSQL groups containers into images without building the
+// members JSON array; used by MetricsSnapshot and ListImages COUNT(*).
+const imageGroupBareSQL = `SELECT ci.repository, ci.tag, ci.pinned_digest, ci.repo_digest AS digest,
+	MIN(ci.image_id) AS image_id
+	FROM container_images ci JOIN hosts h ON h.id = ci.host_id%s
+	GROUP BY ci.repository, ci.tag, ci.pinned_digest, CASE WHEN ci.repo_digest = '' THEN ci.image_id ELSE ci.repo_digest END`
+
 // imageGroupSQL groups containers into images. Local builds have no repo
 // digest and are told apart by image ID. The %s takes the WHERE clause.
 const imageGroupSQL = `SELECT ci.repository, ci.registry, ci.tag, ci.pinned_digest, ci.repo_digest AS digest,
@@ -279,17 +286,49 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 		inner.add("ci.registry = ?", f.Registry)
 	}
 	var outer where
-	if f.Status != "" {
+	needStatus := f.Status != ""
+	if needStatus {
 		outer.add(imageStatusSQL+" = ?", f.Status)
 	}
+	sevs := imageSeverityConds(f.Severity)
+	needVuln := f.Vulnerable || f.KEV || sevs != ""
 	if f.Vulnerable {
 		outer.add("COALESCE(v.t,0) > 0")
 	}
 	if f.KEV {
 		outer.add("COALESCE(v.kev,0) > 0")
 	}
-	if sevs := imageSeverityConds(f.Severity); sevs != "" {
+	if sevs != "" {
 		outer.add(sevs)
+	}
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// COUNT(*) never needs json_group_array members, and skips imageVulnSQL /
+	// image_upstream joins whenever outer filters don't reference them.
+	countFrom := ` FROM (` + strings.Replace(imageGroupBareSQL, "%s", inner.sql(), 1) + `) g`
+	countArgs := append([]any{}, inner.args...)
+	if needVuln {
+		countFrom += ` LEFT JOIN (` + strings.Replace(imageVulnSQL, "%s", inner.sql(), 1) + `) v ON v.repository = g.repository
+		  AND v.tag = g.tag AND v.pinned_digest = g.pinned_digest
+		  AND v.gkey = CASE WHEN g.digest = '' THEN g.image_id ELSE g.digest END`
+		countArgs = append(countArgs, inner.args...)
+	}
+	if needStatus {
+		countFrom += ` LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag`
+	}
+	countFrom += outer.sql()
+	countArgs = append(countArgs, outer.args...)
+
+	out := &List[ImageRow]{Items: []ImageRow{}, Page: p.Page, Size: p.Size}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+countFrom, countArgs...).Scan(&out.Total); err != nil {
+		return nil, err
+	}
+	if out.Total == 0 {
+		return out, nil
 	}
 	from := ` FROM (` + strings.Replace(imageGroupSQL, "%s", inner.sql(), 1) + `) g
 		LEFT JOIN (` + strings.Replace(imageVulnSQL, "%s", inner.sql(), 1) + `) v ON v.repository = g.repository
@@ -298,11 +337,6 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 		LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag` + outer.sql()
 	// inner's WHERE clause appears in both the group and the vuln subquery.
 	args := append(append(append([]any{}, inner.args...), inner.args...), outer.args...)
-
-	out := &List[ImageRow]{Items: []ImageRow{}, Page: p.Page, Size: p.Size}
-	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*)`+from, args...).Scan(&out.Total); err != nil {
-		return nil, err
-	}
 	q := `SELECT g.repository, g.registry, g.tag, g.pinned_digest, g.digest, g.ref, g.image_id, g.image_created,
 		` + imageStatusSQL + ` AS status, g.containers, g.first_seen, g.last_seen, g.members, g.target_id,
 		COALESCE(v.c,0) critical, COALESCE(v.h,0) high, COALESCE(v.m,0) medium, COALESCE(v.l,0) low,
@@ -311,7 +345,7 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 		COALESCE(u.digest, ''), COALESCE(` + driftSinceSQL + `, ''), COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, ''),
 		COALESCE(u.newest_since, ''), COALESCE(u.checked_at, ''), COALESCE(u.error, '')` +
 		from + p.orderBy(imageSorts, "name", "g.repository, g.tag, g.digest")
-	rows, err := s.r.QueryContext(ctx, q+p.limit(), args...)
+	rows, err := tx.QueryContext(ctx, q+p.limit(), args...)
 	if err != nil {
 		return nil, err
 	}
