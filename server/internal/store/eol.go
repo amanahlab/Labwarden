@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/coronas2k/labwarden/server/internal/eol"
@@ -42,7 +43,11 @@ func (s *Store) writeEOLCycles(ctx context.Context, cycles []eol.Cycle, seed boo
 }
 
 func (s *Store) EOLCycleMap(ctx context.Context) (map[string]eol.Cycle, string, int, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT product, cycle, is_eol, eol_from, eoas_from, is_lts, latest, fetched_at FROM eol_cycles`)
+	return eolCycleMapQ(ctx, s.r)
+}
+
+func eolCycleMapQ(ctx context.Context, q sqler) (map[string]eol.Cycle, string, int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT product, cycle, is_eol, eol_from, eoas_from, is_lts, latest, fetched_at FROM eol_cycles`)
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -66,7 +71,11 @@ type eolIndex struct {
 }
 
 func (s *Store) eolIndex(ctx context.Context) (eolIndex, error) {
-	m, _, _, err := s.EOLCycleMap(ctx)
+	return eolIndexQ(ctx, s.r)
+}
+
+func eolIndexQ(ctx context.Context, q sqler) (eolIndex, error) {
+	m, _, _, err := eolCycleMapQ(ctx, q)
 	return eolIndex{m, time.Now()}, err
 }
 
@@ -105,8 +114,8 @@ func matchesHostEOL(info *eol.Info, eolTargets, approachingTargets int, filter s
 
 // hostTargetEOLCounts returns per-host counts of active targets that are [0]
 // past EOL and [1] approaching EOL.
-func (s *Store) hostTargetEOLCounts(ctx context.Context, idx eolIndex) (map[int64][2]int, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT host_id, distro FROM targets WHERE retired_at IS NULL AND distro <> ''`)
+func hostTargetEOLCountsQ(ctx context.Context, q sqler, idx eolIndex) (map[int64][2]int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT host_id, distro FROM targets WHERE retired_at IS NULL AND distro <> ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -186,20 +195,29 @@ type EOLOverview struct {
 }
 
 func (s *Store) EOLOverview(ctx context.Context) (*EOLOverview, error) {
-	m, fetched, count, err := s.EOLCycleMap(ctx)
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return eolOverviewQ(ctx, tx)
+}
+
+func eolOverviewQ(ctx context.Context, q sqler) (*EOLOverview, error) {
+	m, fetched, count, err := eolCycleMapQ(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	out := &EOLOverview{Hosts: []EOLHostRow{}, Targets: []EOLTargetRow{}, FetchedAt: fetched, Cycles: count}
 	idx := eolIndex{m, time.Now()}
-	hosts, err := s.r.QueryContext(ctx, `SELECT id, name, grp, os FROM hosts WHERE kind='vm' ORDER BY name`)
+	hosts, err := q.QueryContext(ctx, `SELECT id, name, grp, os FROM hosts WHERE kind='vm' ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
-	defer hosts.Close()
 	for hosts.Next() {
 		var h EOLHostRow
 		if err := hosts.Scan(&h.ID, &h.Name, &h.Group, &h.OS); err != nil {
+			hosts.Close()
 			return nil, err
 		}
 		h.EOL = idx.lookup(eol.NormalizeHostOS(h.OS))
@@ -208,9 +226,11 @@ func (s *Store) EOLOverview(ctx context.Context) (*EOLOverview, error) {
 		}
 	}
 	if err := hosts.Err(); err != nil {
+		hosts.Close()
 		return nil, err
 	}
-	targets, err := s.r.QueryContext(ctx, `SELECT t.id, t.name, t.type, t.distro, h.id, h.name, h.grp
+	hosts.Close()
+	targets, err := q.QueryContext(ctx, `SELECT t.id, t.name, t.type, t.distro, h.id, h.name, h.grp
 		FROM targets t JOIN hosts h ON h.id=t.host_id WHERE t.retired_at IS NULL ORDER BY h.name, t.name`)
 	if err != nil {
 		return nil, err

@@ -197,17 +197,29 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 	p.norm()
 	var w where
 	f.apply(&w)
-	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() + ` GROUP BY v.id`
-
-	out := &List[VulnRow]{Items: []VulnRow{}, Page: p.Page, Size: p.Size}
-	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT v.id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, err
+	}
+	defer tx.Rollback()
+
+	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() + ` GROUP BY v.id`
+	countQ := `SELECT COUNT(DISTINCT cf.vuln_id) FROM current_findings cf` + w.sql()
+	if f.Q != "" {
+		countQ = `SELECT COUNT(DISTINCT cf.vuln_id) FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
+	}
+	out := &List[VulnRow]{Items: []VulnRow{}, Page: p.Page, Size: p.Size}
+	if err := tx.QueryRowContext(ctx, countQ, w.args...).Scan(&out.Total); err != nil {
+		return nil, err
+	}
+	if out.Total == 0 {
+		return out, nil
 	}
 	q := `SELECT v.id, v.severity, substr(v.description,1,300), v.aliases, v.cvss_score, v.epss, v.epss_pct, v.kev, v.risk,
 	        COUNT(DISTINCT cf.host_id), COUNT(*), GROUP_CONCAT(DISTINCT cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen),
 	        COALESCE((SELECT status FROM triage_rules t WHERE t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp='' AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))),'open')` +
 		base + p.orderBy(vulnSorts, "severity", "v.risk DESC, v.id") + p.limit()
-	rows, err := s.r.QueryContext(ctx, q, w.args...)
+	rows, err := tx.QueryContext(ctx, q, w.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -262,16 +274,32 @@ var findingSorts = map[string]string{
 	"first_seen": "cf.first_seen",
 }
 
+func findingsFrom(f FindingFilter, w *where) string {
+	if f.Q != "" {
+		return ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
+	}
+	return ` FROM current_findings cf` + w.sql()
+}
+
 func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*List[FindingRow], error) {
 	p.norm()
 	var w where
 	f.apply(&w)
-	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
-	out := &List[FindingRow]{Items: []FindingRow{}, Page: p.Page, Size: p.Size}
-	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*)`+base, w.args...).Scan(&out.Total); err != nil {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT cf.id, cf.vuln_id, cf.severity, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.purl, cf.location,
+	defer tx.Rollback()
+
+	base := findingsFrom(f, &w)
+	out := &List[FindingRow]{Items: []FindingRow{}, Page: p.Page, Size: p.Size}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+base, w.args...).Scan(&out.Total); err != nil {
+		return nil, err
+	}
+	if out.Total == 0 {
+		return out, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT cf.id, cf.vuln_id, cf.severity, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.purl, cf.location,
 		cf.fix_state, cf.fix_versions, cf.risk, cf.epss, cf.kev, cf.cvss_score, cf.first_seen, cf.target_id, cf.target_name,
 		cf.host_id, cf.host_name, cf.grp, cf.status`+base+p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id")+p.limit(), w.args...)
 	if err != nil {

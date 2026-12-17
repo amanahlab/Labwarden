@@ -88,20 +88,25 @@ type HostFilter struct {
 }
 
 func (s *Store) ListHosts(ctx context.Context, f HostFilter, p Page) (*List[HostRow], error) {
-	return s.listHosts(ctx, f, p, true)
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return listHostsQ(ctx, tx, f, p, true)
 }
 
-func (s *Store) listHosts(ctx context.Context, f HostFilter, p Page, withEOL bool) (*List[HostRow], error) {
+func listHostsQ(ctx context.Context, q sqler, f HostFilter, p Page, withEOL bool) (*List[HostRow], error) {
 	p.norm()
 	var idx eolIndex
 	var targetEOL map[int64][2]int
 	if withEOL || f.EOL != "" {
 		var err error
-		idx, err = s.eolIndex(ctx)
+		idx, err = eolIndexQ(ctx, q)
 		if err != nil {
 			return nil, err
 		}
-		targetEOL, err = s.hostTargetEOLCounts(ctx, idx)
+		targetEOL, err = hostTargetEOLCountsQ(ctx, q, idx)
 		if err != nil {
 			return nil, err
 		}
@@ -124,17 +129,18 @@ func (s *Store) listHosts(ctx context.Context, f HostFilter, p Page, withEOL boo
 	out := &List[HostRow]{Items: []HostRow{}, Page: p.Page, Size: p.Size}
 	limit := ""
 	if f.EOL == "" {
-		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*)`+from, w.args...).Scan(&out.Total); err != nil {
+		// All HostFilter predicates reference hosts h only, so COUNT(*) skips hostCountsSQL.
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts h`+w.sql(), w.args...).Scan(&out.Total); err != nil {
 			return nil, err
 		}
 		limit = p.limit()
 	}
-	q := `SELECT h.id, h.name, h.kind, h.grp, h.os, h.arch, h.ip, h.agent_version, h.notes, h.interval_sec, h.first_seen, h.last_seen,
+	query := `SELECT h.id, h.name, h.kind, h.grp, h.os, h.arch, h.ip, h.agent_version, h.notes, h.interval_sec, h.first_seen, h.last_seen,
 		h.last_run_status, ` + hostStatusSQL + ` AS status,
 		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL) AS targets, ` + scoreSQL + `,
 		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0)` +
 		from + p.orderBy(hostSorts, "score", "h.name") + limit
-	rows, err := s.r.QueryContext(ctx, q, w.args...)
+	rows, err := q.QueryContext(ctx, query, w.args...)
 	if err != nil {
 		return nil, err
 	}

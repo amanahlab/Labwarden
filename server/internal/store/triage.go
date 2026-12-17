@@ -56,6 +56,7 @@ var triageScopes = map[string]bool{"global": true, "group": true, "host": true, 
 // own or inside a bulk transaction.
 type sqler interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 

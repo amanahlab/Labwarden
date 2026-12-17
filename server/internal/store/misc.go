@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strconv"
 	"strings"
@@ -196,29 +195,22 @@ func (s *Store) MarkCentralRun(ctx context.Context, id int64, status string) err
 
 // DueCentralTargets returns enabled targets whose interval has elapsed.
 func (s *Store) DueCentralTargets(ctx context.Context) ([]CentralTarget, error) {
-	all, err := s.ListCentralTargets(ctx)
+	rows, err := s.r.QueryContext(ctx, `SELECT id, ref, host_name, grp, interval_min, enabled, COALESCE(last_run,''), last_status, created_at
+		FROM central_targets
+		WHERE enabled = 1
+		  AND (last_run IS NULL OR last_run = '' OR (julianday('now') - julianday(last_run)) * 1440 >= interval_min)
+		ORDER BY ref`)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var due []CentralTarget
-	for _, c := range all {
-		if !c.Enabled {
-			continue
-		}
-		if c.LastRun == "" {
-			due = append(due, c)
-			continue
-		}
-		var elapsed float64
-		if err := s.r.QueryRowContext(ctx, `SELECT (julianday('now') - julianday(?)) * 1440`, c.LastRun).Scan(&elapsed); err != nil {
-			if err == sql.ErrNoRows {
-				continue
-			}
+	for rows.Next() {
+		var c CentralTarget
+		if err := rows.Scan(&c.ID, &c.Ref, &c.HostName, &c.Group, &c.IntervalMin, &c.Enabled, &c.LastRun, &c.LastStatus, &c.CreatedAt); err != nil {
 			return nil, err
 		}
-		if elapsed >= float64(c.IntervalMin) {
-			due = append(due, c)
-		}
+		due = append(due, c)
 	}
-	return due, nil
+	return due, rows.Err()
 }

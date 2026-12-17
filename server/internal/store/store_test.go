@@ -2565,6 +2565,39 @@ func TestTrendsServesCachedRowsWhenWriterBusy(t *testing.T) {
 	}
 }
 
+func TestTrendsReturnsImmediatelyWhenDailyMuHeld(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-trylock", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshDaily(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.markDailyDirty()
+
+	// Simulate an in-progress housekeeping refresh holding dailyMu.
+	s.dailyMu.Lock()
+	done := make(chan struct{})
+	var trends []DailyStat
+	var err error
+	go func() {
+		trends, err = s.Trends(ctx, 30)
+		close(done)
+	}()
+	select {
+	case <-done:
+		s.dailyMu.Unlock()
+	case <-time.After(150 * time.Millisecond):
+		s.dailyMu.Unlock()
+		<-done
+		t.Fatalf("Trends blocked while dailyMu was held by another refresh (want immediate fallback via TryLock)")
+	}
+	if err != nil || len(trends) != 1 {
+		t.Fatalf("Trends = (%+v, %v), want 1 cached row", trends, err)
+	}
+}
+
 func TestMigrateV13ToCurrent(t *testing.T) {
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "v13.db")
@@ -2806,5 +2839,89 @@ func TestTriageAtomicAgainstConcurrentDeleteHost(t *testing.T) {
 	}
 	if orphans != 0 {
 		t.Fatalf("orphaned host triage_rules after concurrent SetTriage/BulkSetTriage + DeleteHost = %d, want 0", orphans)
+	}
+}
+
+func TestDueCentralTargetsSingleQuery(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+
+	neverRun, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "a/never:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "b/recent:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkCentralRun(ctx, recent.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	elapsed, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "c/elapsed:1", HostName: "central", IntervalMin: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTS := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE central_targets SET last_run=? WHERE id=?`, oldTS, elapsed.ID); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "d/disabled:1", HostName: "central", IntervalMin: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCentralTargetEnabled(ctx, disabled.ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	due, err := s.DueCentralTargets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 2 || due[0].ID != neverRun.ID || due[1].ID != elapsed.ID {
+		t.Fatalf("DueCentralTargets = %+v, want [%d, %d]", due, neverRun.ID, elapsed.ID)
+	}
+}
+
+func TestListPackagesPaginateFirstParity(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-pkg-opt", Kind: "vm", SBOMSHA: "sha-opt", SBOMSize: 10}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vulnPkg := res.NewFindings[0]
+	if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, "sha-opt", []PackageEntry{
+		{Name: "aaa-clean", Version: "1.0", Type: "deb"},
+		{Name: vulnPkg.PkgName, Version: vulnPkg.PkgVersion, Type: "python"},
+		{Name: "zzz-clean", Version: "2.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Exact Q match should rank first on paginate-first path.
+	qRes, err := s.ListPackages(ctx, PackageFilter{Q: "zzz-clean"}, Page{Page: 1, Size: 10, Sort: "name", Order: "asc"})
+	if err != nil || qRes.Total != 1 || len(qRes.Items) != 1 || qRes.Items[0].Name != "zzz-clean" {
+		t.Fatalf("ListPackages(Q=zzz-clean) = %+v, %v", qRes, err)
+	}
+	// Paginated default path vs vulns-sort path should agree on Total and per-package vuln counts.
+	p1, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 2, Sort: "name", Order: "asc"})
+	if err != nil || p1.Total != 3 || len(p1.Items) != 2 {
+		t.Fatalf("ListPackages page 1 = %+v, %v", p1, err)
+	}
+	p2, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 2, Size: 2, Sort: "name", Order: "asc"})
+	if err != nil || p2.Total != 3 || len(p2.Items) != 1 {
+		t.Fatalf("ListPackages page 2 = %+v, %v", p2, err)
+	}
+	byVulns, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 10, Sort: "vulns", Order: "desc"})
+	if err != nil || byVulns.Total != 3 || len(byVulns.Items) != 3 {
+		t.Fatalf("ListPackages(sort=vulns) = %+v, %v", byVulns, err)
+	}
+	gotVulns := map[string]int{}
+	for _, it := range append(p1.Items, p2.Items...) {
+		gotVulns[it.Name] = it.Vulns
+	}
+	for _, it := range byVulns.Items {
+		if gotVulns[it.Name] != it.Vulns {
+			t.Fatalf("vuln count mismatch for %s: paginate-first=%d, vulns-sort=%d", it.Name, gotVulns[it.Name], it.Vulns)
+		}
 	}
 }

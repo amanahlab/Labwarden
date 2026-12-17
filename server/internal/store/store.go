@@ -48,6 +48,19 @@ func (s *Store) RefreshDailyIfDirty(ctx context.Context) error {
 	return s.refreshDailyLocked(ctx)
 }
 
+// tryRefreshDailyIfDirty attempts a non-blocking refresh when no other refresh
+// is already running; callers fall back to cached stats_daily rows otherwise.
+func (s *Store) tryRefreshDailyIfDirty(ctx context.Context) {
+	if !s.dailyDirty.Load() || !s.dailyMu.TryLock() {
+		return
+	}
+	defer s.dailyMu.Unlock()
+	if !s.dailyDirty.Load() {
+		return
+	}
+	_ = s.refreshDailyLocked(ctx)
+}
+
 func sqliteDSN(path string, readOnly bool) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
