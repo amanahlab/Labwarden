@@ -120,13 +120,12 @@ func (w *imageCheckAllWorker) Work(ctx context.Context, job *river.Job[ImageChec
 	if err != nil {
 		return err
 	}
-	for _, repo := range repos {
-		if _, err := w.q.client.Insert(ctx, ImageCheckArgs{Repository: repo}, nil); err != nil {
-			return err
-		}
+	n, err := w.q.insertImageChecks(ctx, repos)
+	if err != nil {
+		return err
 	}
 	if job.Args.Force {
-		w.q.event(ctx, "info", store.IngestMeta{}, fmt.Sprintf("checking %d image repositories for updates", len(repos)))
+		w.q.event(ctx, "info", store.IngestMeta{}, fmt.Sprintf("checking %d image repositories for updates", n))
 	}
 	return nil
 }
@@ -168,10 +167,24 @@ func (q *Queue) EnqueueImageChecks(ctx context.Context, host string) (int, error
 	if err != nil {
 		return 0, err
 	}
+	return q.insertImageChecks(ctx, repos)
+}
+
+func (q *Queue) insertImageChecks(ctx context.Context, repos []string) (int, error) {
+	seen := make(map[string]struct{}, len(repos))
+	params := make([]river.InsertManyParams, 0, len(repos))
 	for _, repo := range repos {
-		if _, err := q.client.Insert(ctx, ImageCheckArgs{Repository: repo}, nil); err != nil {
-			return 0, err
+		if _, dup := seen[repo]; dup {
+			continue
 		}
+		seen[repo] = struct{}{}
+		params = append(params, river.InsertManyParams{Args: ImageCheckArgs{Repository: repo}})
 	}
-	return len(repos), nil
+	if len(params) == 0 {
+		return 0, nil
+	}
+	if _, err := q.client.InsertMany(ctx, params); err != nil {
+		return 0, err
+	}
+	return len(params), nil
 }

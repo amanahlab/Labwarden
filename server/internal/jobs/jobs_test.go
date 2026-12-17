@@ -839,3 +839,57 @@ func TestQueueOpenRelativePath(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 }
+
+func TestInsertManyUniqueWithPendingStates(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(t.TempDir(), "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	q, err := Open(ctx, Config{Path: filepath.Join(t.TempDir(), "queue.db"), ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = q.Stop(stopCtx)
+	})
+
+	// 1. In-batch duplicates are deduplicated before InsertMany.
+	if n, err := q.insertRematches(ctx, []int64{10, 20, 10}); err != nil || n != 2 {
+		t.Fatalf("insertRematches(first) = (%d, %v), want (2, nil)", n, err)
+	}
+
+	// 2. Overlapping batch with already-pending jobs + a brand-new job must skip
+	// existing pending duplicates via ByState: pendingStates without aborting the batch.
+	res, err := q.client.InsertMany(ctx, []river.InsertManyParams{
+		{Args: RematchArgs{TargetID: 10}}, // already pending
+		{Args: RematchArgs{TargetID: 30}}, // new
+	})
+	if err != nil {
+		t.Fatalf("InsertMany overlapping pendingStates batch: %v", err)
+	}
+	if len(res) != 2 || !res[0].UniqueSkippedAsDuplicate || res[1].UniqueSkippedAsDuplicate {
+		t.Fatalf("InsertMany results = [%+v, %+v], want [skipped=true, skipped=false]", res[0], res[1])
+	}
+
+	// 3. Same check for ImageCheckArgs fan-out helper with in-batch and cross-batch duplicates.
+	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/nginx", "docker.io/library/alpine"}); err != nil || n != 2 {
+		t.Fatalf("insertImageChecks(first) = (%d, %v), want (2, nil)", n, err)
+	}
+	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/redis"}); err != nil || n != 2 {
+		t.Fatalf("insertImageChecks(overlap) = (%d, %v), want (2, nil)", n, err)
+	}
+	var imgJobs int
+	if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE kind = 'image_check'`).Scan(&imgJobs); err != nil || imgJobs != 3 {
+		t.Fatalf("image_check rows = %d (err %v), want 3 (nginx, alpine, redis)", imgJobs, err)
+	}
+}

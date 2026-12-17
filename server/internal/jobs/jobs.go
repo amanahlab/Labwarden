@@ -44,9 +44,9 @@ const (
 	QueueMaint    = "maintenance"
 	QueueRegistry = "registry"
 
-	// SQLite has no LISTEN/NOTIFY, so workers poll. 100 ms measured a p99
-	// pickup of about 100 ms on a homelab box; the cost is an indexed query.
-	pollInterval = 100 * time.Millisecond
+	// SQLite has no LISTEN/NOTIFY, so workers poll. 500 ms keeps pickup
+	// responsive for scan jobs while cutting idle polling load on queue.db.
+	pollInterval = 500 * time.Millisecond
 
 	// At startup the DB is only checked when it is older than this, so a
 	// restart does not download in the middle of the day.
@@ -306,12 +306,26 @@ func (q *Queue) EnqueueRematches(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return q.insertRematches(ctx, ids)
+}
+
+func (q *Queue) insertRematches(ctx context.Context, ids []int64) (int, error) {
+	seen := make(map[int64]struct{}, len(ids))
+	params := make([]river.InsertManyParams, 0, len(ids))
 	for _, id := range ids {
-		if _, err := q.client.Insert(ctx, RematchArgs{TargetID: id}, nil); err != nil {
-			return 0, err
+		if _, dup := seen[id]; dup {
+			continue
 		}
+		seen[id] = struct{}{}
+		params = append(params, river.InsertManyParams{Args: RematchArgs{TargetID: id}})
 	}
-	return len(ids), nil
+	if len(params) == 0 {
+		return 0, nil
+	}
+	if _, err := q.client.InsertMany(ctx, params); err != nil {
+		return 0, err
+	}
+	return len(params), nil
 }
 
 // EnqueueRematchAll queues a re-match of every stored SBOM; false if one is
